@@ -783,6 +783,7 @@ function updatePending() {
 }
 function collapseStruct(s, yf) { return envSfx((s.x0 + s.x1) / 2 * CELL, yf * CELL, () => collapseStructAt(s, yf)); }
 function collapseStructAt(s, yf) {
+  roundStats.collapses++;
   collapses++;
   let L = 0, R = 0;
   const mid = (s.x0 + s.x1) / 2;
@@ -1140,7 +1141,17 @@ function bodyVsFighter(b, f) {
     b.data[li] = 0; hit++;
   }
   if (!hit) return;
-  if (b.plane != null) { f.vx *= 0.97; f.vy *= 0.97; if (b.fly && hit > 3 && Math.hypot(f.vx, f.vy) > 12) crashAircraft(b, b.plane === 0 ? 'MAYDAY!' : 'GOING DOWN!'); }
+  if (b.plane != null || b.wreck) {
+    const fsp = Math.hypot(f.vx, f.vy);
+    f.vx *= 0.97; f.vy *= 0.97;
+    rebuildBody(b);
+    if (fsp > 8) crumbleBody(b, f.x, f.y - 30, clamp(10 + fsp * 0.6, 12, 60), f.vx * 0.45, f.vy * 0.45 - 1); // tear a hole on the way through
+    if (b.fly && hit > 3 && fsp > 12) {
+      if (fsp > 24 && b.M > 500) { breakAircraft(b, f.x, f.y - 30, fsp * 0.35, b.plane === 0 ? 'MAYDAY!' : 'GOING DOWN!'); return; }
+      crashAircraft(b, b.plane === 0 ? 'MAYDAY!' : 'GOING DOWN!');
+    }
+    if (b.M <= 0) return;
+  }
   rebuildBody(b);
   const rx = cx - b.x, ry = cy - b.y;
   const vx = b.vx - b.av * ry, vy = b.vy + b.av * rx, sp = Math.hypot(vx, vy);
@@ -1163,7 +1174,9 @@ function bodyVsFighter(b, f) {
       return;
     }
     const dmgv = clamp(4 + Math.sqrt(b.M) * sp * 0.07, 4, 70);
+    if (f.crushArmor > 0) { hurtEnv(f, dmgv * 0.25); f.vx += vx * 0.15; return; } // just crushed: more rubble only chips you
     envLaunch(f, vx * 0.9, vy * 0.9 + 3, dmgv);
+    f.crushArmor = 150;
     if (dmgv > 35) {
       hitFx(f.x, f.y - 30, clamp(dmgv / 250, 0.5, 1), Math.sign(vx) || 1, '255,190,140');
       addText('CRUSHED', f.x, f.y - 90, '255,130,90');
@@ -1362,14 +1375,29 @@ function updateSkyTraffic() {
   const max = [1, 2, 1], gap = [[900, 1800], [500, 1100], [1500, 2600]];
   for (let k = 0; k < 3; k++) if (live[k] < max[k] && --sky.t[k] <= 0) { sky.t[k] = Math.floor(rand(gap[k][0], gap[k][1])); if (bodies.length < MAX_BODIES - 4) spawnAircraft(k); }
 }
+// a hard enough hit breaks an aircraft into several burning pieces that each fall on their own
+function breakAircraft(b, px, py, imp, why) {
+  if (b.M <= 0) return;
+  if (b.fly) crashAircraft(b, why);
+  const n0 = bodies.length;
+  splitBody(b, px, py, imp);
+  for (let k = n0; k < bodies.length; k++) { const q = bodies[k]; if (q.M > 120) { q.crashing = true; q.wreck = true; q.av += rand(-0.02, 0.02); } }
+  for (let i = 0; i < 40; i++) addAura(px + rand(-30, 30), py + rand(-20, 20), rand(-5, 5), rand(-5, 3), rand(24, 44), Math.random() < 0.5 ? '255,170,50' : '255,80,20', rand(8, 18));
+  envSfx(px, py, () => Sfx.boom(0.8));
+}
 function crashAircraft(b, why) { if (!b.fly) return; return envSfx(b.x, b.y, () => crashAircraftAt(b, why)); }
 function crashAircraftAt(b, why) {
+  roundStats.planes++;
   b.fly = null; b.crashing = true; b.av = rand(-0.012, 0.012) + (b.vx > 0 ? 0.006 : -0.006);
   addFlash(b.x, b.y, 200, 14, '255,180,80'); shakeAt(6, b.x, b.y); Sfx.boom(0.6);
   for (let i = 0; i < 30; i++) addAura(b.x + rand(-40, 40), b.y + rand(-15, 15), rand(-3, 3), rand(-4, 1), rand(20, 40), Math.random() < 0.5 ? '255,170,50' : '255,80,20', rand(6, 14));
   if (why) addText(why, b.x, b.y - 60, '255,200,120');
 }
 function updateBodies() {
+  if (bodies.length > MAX_BODIES * 1.5 && frame % 10 === 0) { // too many rigid chunks: the smallest crumble into plain debris
+    const small = bodies.filter(b => !b.fly && !b.isBoat && !b.crashing && b.M < 400).sort((a, b) => a.M - b.M);
+    for (let k = 0; k < Math.min(small.length, bodies.length - MAX_BODIES * 1.3); k++) { const b = small[k]; crumbleBody(b, b.x, b.y, b.rad + 8, b.vx, b.vy); b.M = 0; }
+  }
   for (let k = bodies.length - 1; k >= 0; k--) {
     const b = bodies[k];
     if (b.M <= 0) { bodies.splice(k, 1); continue; }
@@ -1382,6 +1410,12 @@ function updateBodies() {
     } else {
     b.vy = Math.min(b.vy + G * 0.85, b.crashing ? 40 : 26); b.vx *= 0.998; b.av = clamp(b.av * 0.996, -0.15, 0.15);
     }
+    if (b.crashing && b.M > 40 && b.age % 18 === 0 && Math.random() < 0.7 && b.edge.length) {
+      const li = b.edge[(Math.random() * b.edge.length) | 0], cs = Math.cos(b.a), sn = Math.sin(b.a);
+      const qx = (li % b.w) * CELL + 2 - b.ox, qy = ((li / b.w) | 0) * CELL + 2 - b.oy;
+      crumbleBody(b, b.x + qx * cs - qy * sn, b.y + qx * sn + qy * cs, rand(8, 18), b.vx * 0.6 + rand(-3, 3), b.vy * 0.5 - rand(1, 4));
+    }
+    if (b.crashing && b.M > 900 && !b.fly && Math.random() < 0.01) { breakAircraft(b, b.x + rand(-b.rad, b.rad) * 0.4, b.y, 8); if (b.M <= 0) { bodies.splice(k, 1); continue; } }
     if (b.crashing && frame % 2 === 0) { // trailing fire and black smoke all the way down
       addAura(b.x + rand(-b.rad, b.rad) * 0.3, b.y + rand(-10, 10), rand(-1, 1), rand(-2, 0), rand(18, 30), Math.random() < 0.5 ? '255,150,40' : '255,80,20', rand(8, 16));
       addDust(b.x + rand(-b.rad, b.rad) * 0.3, b.y, -b.vx * 0.2 + rand(-1, 1), -rand(0.5, 2), rand(20, 40), rand(80, 140), '45,40,40');
@@ -1449,6 +1483,9 @@ function impactVel(nx, ny, out, dvx, dvy, k) {
 // Blast a roughly circular hole. The core is pulverized into dust/particles, the outer ring breaks
 // into rigid chunks, surrounding material is weakened and cracked, furniture is wrecked.
 const wreck = { x0: 1e9, x1: -1e9, y0: 1e9, y1: -1e9, n: 0 };
+const blankStats = () => ({ collapses: 0, cells: 0, planes: 0, slams: 0, hit: { v: 0, who: -1 }, alt: { v: 0, who: -1 }, speed: { v: 0, who: -1 }, combo: { v: 0, who: -1 } });
+let roundStats = blankStats();
+const best = (rec, v, who) => { if (v > rec.v) { rec.v = v; rec.who = who; } };
 function carve(cx, cy, r, power, o = {}) {
   r *= 0.55 + 0.45 * SET.destruction; power *= SET.destruction; // settings
   const gx0 = Math.max(0, Math.floor((cx - r * 1.25) / CELL)), gx1 = Math.min(GW - 1, Math.floor((cx + r * 1.25) / CELL));
@@ -1517,7 +1554,7 @@ function carve(cx, cy, r, power, o = {}) {
   if (deco) { decoDirty = true; if (deco > 12) Sfx.tick(); }
   if (n || stressed || dented) terrainDirty = true;
   if (n) {
-    structDirty = true;
+    structDirty = true; roundStats.cells += n;
     if (n > 6) { wreck.x0 = Math.min(wreck.x0, cx - r); wreck.x1 = Math.max(wreck.x1, cx + r); wreck.y0 = Math.min(wreck.y0, cy - r); wreck.y1 = Math.max(wreck.y1, cy + r); wreck.n += n; }
     if (glass > 2) Sfx.glass();
     if (rock > 6) Sfx.rock(clamp(rock / 150, 0.15, 1));
@@ -1698,7 +1735,7 @@ function carveRect(x0, y0, x1, y1, power, deb, vx, vy) {
     if (Math.random() < Math.min(0.85, deb * 2.4)) spawnDebris(x * CELL + 2, y * CELL + 2, m, shade[i], vx * rand(0.3, 0.9) + rand(-2.5, 2.5), vy * rand(0.3, 0.9) - rand(0, 3));
     grid[i] = 0; dmg[i] = 0; paint(i); wakeAround(i);
   }
-  if (n) { terrainDirty = true; structDirty = true; }
+  if (n) { terrainDirty = true; structDirty = true; roundStats.cells += n; }
   return { hard, n };
 }
 
@@ -2168,7 +2205,6 @@ canvas.addEventListener('mousedown', e => {
   }
   if (e.button === 0) mouse.l = true; else if (e.button === 2) mouse.r = true; else if (e.button === 1) mouse.m = true;
   latch.add('Mouse' + e.button);
-  if (game.mode === 'title' && e.button === 0) openSelect(true);
   e.preventDefault();
 });
 window.addEventListener('mouseup', e => { if (dragSlider) { dragSlider = null; saveSettings(); } if (e.button === 0) mouse.l = false; else if (e.button === 2) mouse.r = false; else if (e.button === 1) mouse.m = false; });
@@ -2388,7 +2424,7 @@ function drawNinja(J, S, facing, solid, eyeGlow, hip, sh, px, py, nx, ny, ux, uy
 
 // ---- character select
 const sel = { step: 0, picks: [0, 1], vsCPU: true };
-function openSelect(vsCPU) { game.mode = 'select'; sel.step = 0; sel.vsCPU = vsCPU; }
+function openSelect(vsCPU) { helpOpen = false; game.mode = 'select'; sel.step = 0; sel.vsCPU = vsCPU; }
 function pickChar(i) {
   sel.picks[sel.step] = i;
   if (sel.step === 0) { sel.step = 1; return; }
@@ -2553,6 +2589,13 @@ function updateFighter(f, o) {
   if (f.chainT > 0 && --f.chainT === 0) f.chain = 0;
   f.energy = Math.min(100, f.energy + 0.035);
   for (const k in f.buf) { if (pressed(f, k)) f.buf[k] = BUF; else if (f.buf[k] > 0) f.buf[k]--; }
+  // holding jump keeps jumping: re-fires every so often (jump again on landing, then air jumps after a beat).
+  // Not on walls, where holding W means "run up it".
+  if (pressed(f, 'jump')) f.jumpHold = 0;
+  else if (f.inp.jump && f.state !== 'wallrun' && f.state !== 'wallcling') {
+    f.jumpHold = (f.jumpHold || 0) + 1;
+    if (f.onGround ? f.jumpHold >= 6 : f.jumpHold >= 20) { f.jumpHold = 0; f.buf.jump = 2; }
+  } else f.jumpHold = 0;
   let fresh = null;
   for (const k of ATK_KEYS) if (pressed(f, k)) fresh = k;
   if (fresh) { f.abuf = BUF; f.adir = fresh; } else if (f.abuf > 0) f.abuf--;
@@ -2570,6 +2613,8 @@ function updateFighter(f, o) {
   if (!f.ko && f.y > (surf[gxs] + 45) * CELL && (f.state === 'free' || f.state === 'hitstun')) f.deepT = (f.deepT || 0) + 1; else f.deepT = 0;
   if (f.deepT === 1 || Math.hypot(f.x - (f.deepX || 0), f.y - (f.deepY || 0)) > 90) { f.deepX = f.x; f.deepY = f.y; f.stuckT = 0; } else if (f.deepT > 0) f.stuckT = (f.stuckT || 0) + 1;
   if (f.deepT > 20 && f.state === 'free' && (f.buf.pursue > 0 || f.stuckT > 240)) { f.buf.pursue = 0; f.deepT = 0; f.stuckT = 0; erupt(f); }
+  f.buried = !f.ko && (f.state === 'free' || f.state === 'hitstun' || f.state === 'down' || (f.state === 'launched' && Math.hypot(f.vx, f.vy) < 8)) && isBuried(f);
+  if (f.buried && f.buf.jump > 0 && f.t > 3) { f.buf.jump = 0; burstOut(f); }
   if (bodySolid(f)) clearBody(f);
 
   let grav = G;
@@ -2610,6 +2655,7 @@ function updateFighter(f, o) {
     case 'launched': launchedState(f); grav = f.vy > 0 ? G * 1.05 : G * 0.8; break; // falls faster after the peak
     case 'down':
       f.vx *= 0.8;
+      if (f.t > 12 && !f.ko && (f.buf.jump > 0 || f.buf.dodge > 0)) { f.buf.jump = 0; f.buf.dodge = 0; f.pose = Object.assign({}, POSES.crouch); toFree(f); f.inv = 20; puff(f.x, f.y, 6); break; }
       if (f.t > 45 && !f.ko) { f.pose = Object.assign({}, POSES.crouch); toFree(f); f.inv = 30; }
       break;
     case 'victory': f.vx *= 0.8; break;
@@ -2640,6 +2686,7 @@ function updateFighter(f, o) {
     if (f.t % 2 === 0) addSmoke(f.x + rand(-8, 8), f.y - 30 + rand(-15, 15), -f.vx * 0.05 + rand(-0.5, 0.5), -f.vy * 0.05 - rand(0, 0.6), rand(8, 16) * (0.5 + f.smokeT / 30), rand(70, 140));
   }
   if (f.dodgeCD > 0) f.dodgeCD--;
+  if (f.crushArmor > 0) f.crushArmor--;
   f.airT = f.onGround ? 0 : (f.airT || 0) + 1;
   if (f.onGround) { f.airJumps = 0; f.jumps = 99; f.dashes = f.ch.dash; f.coyote = 6; f.wrBudget = WALLRUN; f.kickSide = 0; f.clingHang = 80; }
   if (f.clingCd > 0) f.clingCd--;
@@ -2743,14 +2790,12 @@ function freeState(f, o) {
     if (dir) { if (Math.abs(f.vx) < max || Math.sign(f.vx) !== dir) f.vx += dir * (boosting ? 0.9 : 0.55); }
     else f.vx *= 0.985;
     const ws = wallSide(f);
-    // parkour: hold toward a wall in the air to run up it.
+    // parkour: hold toward a wall in the air to cling to it; hold toward it AND up (W) to run up it.
     // Kicking over to the *opposite* wall refreshes the run, so you can chain up between buildings.
     if (ws && f.kickSide && ws !== f.kickSide) { f.wrBudget = Math.max(f.wrBudget, 35); f.kickSide = 0; }
-    if (ws && dir === ws && (f.wrBudget <= 0 || f.vy > 3) && (f.clingCd || 0) <= 0 && f.state === 'free') { startCling(f, ws); return; }
-    if (ws && dir === ws && f.wrBudget > 0 && f.vy > -9) {
-      f.state = 'wallrun'; f.t = 0; f.wallS = ws; f.vx = 0; f.vy = Math.min(f.vy * 0.3, -5);
-      f.jumps = 99; f.dashes = Math.max(f.dashes, 1); f.sprint = false;
-      Sfx.step(); return;
+    if (ws && dir === ws && f.state === 'free') {
+      if (inp.up && f.wrBudget > 0 && f.vy > -9) { startWallrun(f, ws); return; }
+      if (!inp.up && (f.clingCd || 0) <= 0) { startCling(f, ws); return; }
     }
     if (ws && dir === ws && f.vy > 2) { f.vy = Math.min(f.vy, 3); if (f.t % 4 === 0) addDust(f.x + ws * f.w / 2, f.y - 50, -ws, 0, 6, 20, '200,190,175'); }
   }
@@ -2781,6 +2826,12 @@ function freeState(f, o) {
   }
 }
 
+function startWallrun(f, ws) {
+  f.state = 'wallrun'; f.t = 0; f.wallS = ws; f.vx = 0; f.vy = Math.min(f.vy * 0.3, -5);
+  f.jumps = 99; f.dashes = Math.max(f.dashes, 1); f.sprint = false;
+  f.buf.jump = 0; // the W press that started the run shouldn't also kick you off the wall
+  Sfx.step();
+}
 function wallrunState(f) {
   const s = f.wallS, dir = (f.inp.right ? 1 : 0) - (f.inp.left ? 1 : 0);
   f.wrBudget--;
@@ -2810,7 +2861,7 @@ function wallrunState(f) {
   }
   if (f.buf.dash > 0 && f.dashes > 0) { f.buf.dash = 0; toFree(f); startDash(f); return; }
   if (!upper && !lower) { toFree(f); return; }
-  if (f.wrBudget <= 0 && dir === s) { startCling(f, s); return; } // ran out of run: grab on
+  if (dir === s && (f.wrBudget <= 0 || !f.inp.up)) { startCling(f, s); return; } // ran out of run / let go of up: grab on
   if (dir !== s || f.wrBudget <= 0) { toFree(f); f.vy = Math.min(f.vy, -2); }
 }
 function startCling(f, s) {
@@ -2837,6 +2888,7 @@ function wallclingState(f) {
     if (f.vy > 6) addSpark(wx, f.y - 45, -s * rand(1, 3), -rand(1, 3), 14, '255,220,160');
   }
   const upper = sideSolid(f, s, f.y - f.h, f.y - f.h * 0.5), lower = sideSolid(f, s, f.y - f.h * 0.5, f.y - 4);
+  if (dir === s && f.inp.up && f.wrBudget > 0 && f.t > 2) { startWallrun(f, s); return; } // holding into the wall + up: run up it
   if (f.buf.jump > 0) { // kick off: away from the wall, or straight up it if you're holding into it / not steering
     f.buf.jump = 0;
     const away = dir === -s, boost = f.inp.boost ? 1.25 : 1;
@@ -3110,6 +3162,7 @@ function pursueState(f, o) {
   if (d < 46) catchThrow(f, o);
 }
 function catchThrow(f, o) {
+  roundStats.slams++;
   // throw direction: toward the cursor for a mouse player, otherwise (and by default) straight down
   let ux = 0, uy = 1;
   // caught from the side (or they're flying sideways): send them on along their way, flat or down, never up
@@ -3136,6 +3189,23 @@ function catchThrow(f, o) {
   f.vx = -ux * 7; f.vy = -uy * 7 - 3; f.inv = Math.max(f.inv, 12); f.jumps = 99; f.dashes = Math.max(f.dashes, 1);
   startFlip(f, -(Math.sign(ux) || f.facing), 1, 22);
   Sfx.parry();
+}
+// buried: rock or rubble right over your head and pinning you in from the side
+function isBuried(f) {
+  let above = 0, na = 0, side = 0, ns = 0;
+  for (let x = f.x - f.w / 2 - 4; x <= f.x + f.w / 2 + 4; x += CELL) { na++; if (solidPt(x, f.y - f.h - 6)) above++; }
+  if (above < na * 0.6) return false;
+  for (let y = f.y - f.h + 6; y < f.y - 4; y += CELL * 2) for (const sx of [-1, 1]) { ns++; if (solidPt(f.x + sx * (f.w / 2 + 6), y)) side++; }
+  return side >= ns * 0.35;
+}
+function burstOut(f) {
+  carve(f.x, f.y - 34, 54, 5, { push: [0, -14], debris: 0.6, out: 8, frag: 0.5, settle: 0.6, cracks: false });
+  carveRect(f.x - f.w / 2 - 8, f.y - f.h - 48, f.x + f.w / 2 + 8, f.y - 2, 5, 0.4, 0, -10);
+  toFree(f);
+  f.vy = -15; f.vx *= 0.3; f.onGround = false; f.inv = Math.max(f.inv, 24); f.crushArmor = Math.max(f.crushArmor || 0, 90);
+  addRing(f.x, f.y - 34, 10, 140, 16, f.skin.aura, 5); addRing(f.x, f.y - 34, 6, 90, 12, '255,255,255', 3);
+  smokeBurst(f.x, f.y - 40, 6, 40, 0, -4, 30);
+  addText('BURST OUT!', f.x, f.y - 110, f.skin.aura); shakeAt(8, f.x, f.y); Sfx.boom(0.55); Sfx.rock(0.8);
 }
 // buried at the bottom of the map: blast straight up through the rock to the surface
 function erupt(f) {
@@ -3872,6 +3942,7 @@ function applyHit(a, o, h, hx, hy) {
   a.energy = Math.min(100, a.energy + dm * 0.06);
   o.energy = Math.min(100, o.energy + dm * 0.09);
   a.combo++; a.comboT = 90;
+  best(roundStats.hit, dm, a.idx); best(roundStats.combo, a.combo, a.idx);
   o.vx = h.kbx; o.vy = h.kby;
   if (!a.onGround && !h.proj && a.state === 'attack') a.vy = Math.min(a.vy, -2.5); // landing hits in the air keeps you up there
   if (h.kby < 0) o.onGround = false;
@@ -4688,6 +4759,11 @@ function updateProjectiles() {
       if (frame % 2 === 0) for (let k = 0; k < 2; k++) { const a = rand(0, 6.28), rr = p.r * rand(0.6, 1.6); addStreak(p.x + Math.cos(a) * rr, p.y + Math.sin(a) * rr * 1.4, -Math.sin(a), Math.cos(a), 10 + p.r * 0.4); }
     }
     p.x += p.vx; p.y += p.vy; p.life--;
+    if (p.kind !== 'boulder' && !p.dead) for (const b of bodies) {
+      if (!(b.plane != null || b.wreck) || b.M <= 0 || Math.abs(p.x - b.x) > b.rad + p.r || Math.abs(p.y - b.y) > b.rad + p.r) continue;
+      const li = bodyLocal(b, p.x, p.y, Math.cos(b.a), Math.sin(b.a));
+      if (li >= 0 && (b.data[li] || (b.bk && b.bk[li]))) { p.hitBody = b; break; }
+    }
     if (p.nova) {
       if (frame % 6 === 0) addRing(p.x, p.y, p.r * 0.8, p.r * 2.2, 14, p.col, 3);
       for (let k = 0; k < 2; k++) { const a = rand(0, 6.28); addSpark(p.x + Math.cos(a) * p.r * 1.6, p.y + Math.sin(a) * p.r * 1.6, -Math.cos(a) * 4, -Math.sin(a) * 4, 12, '255,255,255'); } // energy pulled into it
@@ -4713,7 +4789,7 @@ function updateProjectiles() {
       addAura(p.x - Math.cos(a) * p.r * 1.4, p.y - Math.sin(a) * p.r * 1.4, -p.vx * 0.3, -p.vy * 0.3, 22, '255,120,30', p.r * 0.5);
     }
     smashDeco(p.x - p.r, p.y - p.r, p.x + p.r, p.y + p.r, p.vx, p.vy, p.kind === 'blade' || p.kind === 'shock');
-    let boom = false;
+    let boom = !!p.hitBody;
     const hr = hurtRect(o), cx = clamp(p.x, hr[0], hr[2]), cy = clamp(p.y, hr[1], hr[3]);
     const touching = (cx - p.x) ** 2 + (cy - p.y) ** 2 < p.r * p.r;
     if (touching && isParry(o) && p.kind !== 'blade' && p.kind !== 'shock') { // parried: batted back at its owner, faster and stronger
@@ -4797,6 +4873,13 @@ const ELEM_BLAST = {
 };
 function explode(p) {
   const E = ELEM_BLAST[p.elem] || ELEM_BLAST.null, c = p.c, R = (30 + 140 * c) * E.rad * (p.rMul || 1);
+  for (const b of bodies.slice()) {
+    if (b.M <= 0 || b.isBoat || Math.hypot(b.x - p.x, b.y - p.y) > R + b.rad) continue;
+    crumbleBody(b, p.x, p.y, R * 0.7, p.vx * 0.2, -3);
+    const d = Math.hypot(b.x - p.x, b.y - p.y) || 1, k = (6 + 10 * c) / Math.sqrt(Math.max(1, b.M / 150));
+    b.vx += (b.x - p.x) / d * k; b.vy += (b.y - p.y) / d * k - 1; b.av += rand(-0.03, 0.03); b.rest = 0;
+    if (b.plane != null || b.wreck) { if (b.M > 500 && c > 0.25) breakAircraft(b, p.x, p.y, 6 + 10 * c, 'SHOT DOWN!'); else if (b.fly) crashAircraft(b, 'SHOT DOWN!'); }
+  }
   carve(p.x, p.y, R, (2.4 + 2.6 * c) * E.pow, { debris: 0.35, out: (5 + 10 * c) * (p.elem === 'water' ? 1.6 : 1), vx: p.vx * 0.2, vy: p.vy * 0.2, frag: 0.5, settle: 0.7, scorch: p.elem !== 'water', steam: p.elem === 'fire' });
   if (p.elem === 'water') for (let i = 0; i < 60 + 140 * c; i++) { const a = rand(0, 6.28), sp2 = rand(2, 8 + 6 * c); spawnDrop(p.x + Math.cos(a) * 6, p.y + Math.sin(a) * 6, Math.cos(a) * sp2, Math.sin(a) * sp2 - 3); }
   if (c > 0.5) { // split the ground around it, smoke, flatten every window nearby
@@ -4900,14 +4983,16 @@ class AI {
 
     // ---- got hit: drop whatever we were doing
     if (me.state === 'hitstun' || me.state === 'launched' || me.state === 'down') { this.q = []; this.blockT = 0; }
+    if (me.buried || (me.state === 'down' && me.t > 14 && Math.random() < 0.15 * cpu)) { inp.jump = (frame + this.idx) % 8 < 3; return inp; }
 
     // ---- launched: recover the moment we're allowed to, then come straight back
     if (me.state === 'launched') {
       if (me.t >= (me.tumble || 20) && Math.random() < 0.25 * cpu) { inp.jump = true; this.meteor = me.y < o.y - 200 && Math.random() < 0.6; }
       return inp;
     }
-    if (me.state === 'wallrun') { inp[me.wallS > 0 ? 'right' : 'left'] = true; inp.jump = me.t > 12 && Math.random() < 0.1; if (inp.jump) inp[tw] = true; return inp; }
+    if (me.state === 'wallrun') { inp[me.wallS > 0 ? 'right' : 'left'] = true; inp.up = true; inp.jump = me.t > 12 && Math.random() < 0.1; if (inp.jump) inp[tw] = true; return inp; }
     if (me.state === 'wallcling') {
+      if (o.y < me.y - 120 && me.wrBudget > 0) { inp[me.wallS > 0 ? 'right' : 'left'] = true; inp.up = true; return inp; } // they're above: run up the wall after them
       if (me.t > 4 + 20 / cpu) { inp.jump = true; if (Math.sign(dx) === -me.wallS) inp[tw] = true; }
       else inp[me.wallS > 0 ? 'right' : 'left'] = true;
       return inp;
@@ -5053,6 +5138,7 @@ const cam = { x: WORLD_W / 2, y: WORLD_H * 0.6, z: 1 };
 
 function stopHums() { for (const f of fighters) if (f.hum) { Sfx.humStop(f.hum); f.hum = null; } }
 function newRound() {
+  roundStats = blankStats();
   wreck.x0 = wreck.y0 = 1e9; wreck.x1 = wreck.y1 = -1e9; wreck.n = 0;
   stopHums();
   // the title-screen demo shows off random characters; matches use the picks
@@ -5108,7 +5194,9 @@ function onKey(code) {
   Sfx.init();
   if (settingsOpen) { if (code === 'Escape') closeSettings(); return; }
   if (game.mode === 'title') {
-    if (code === 'Digit1' || code === 'Enter') openSelect(true);
+    if (helpOpen) { if (code === 'Escape' || code === 'KeyH') helpOpen = false; return; }
+    if (code === 'KeyH') helpOpen = true;
+    else if (code === 'Digit1' || code === 'Enter') openSelect(true);
     else if (code === 'Digit2') openSelect(false);
     return;
   }
@@ -5123,6 +5211,8 @@ function onKey(code) {
     else if (code === 'Escape') { game.mode = 'title'; newRound(); }
     return;
   }
+  if (helpOpen && (code === 'Escape' || code === 'KeyH' || code === 'KeyP')) { helpOpen = false; return; }
+  if (code === 'KeyH') { helpOpen = true; paused = true; stopHums(); return; }
   if (code === 'Escape' || code === 'KeyP') { paused = !paused; if (paused) stopHums(); }
   else if (code === 'KeyN' && paused) { paused = false; newRound(); }
   else if (code === 'KeyR' && paused) { stopHums(); startMatch(game.vsCPU); }
@@ -5134,6 +5224,10 @@ function tick() {
   if (hitstop > 0) { hitstop--; for (const f of fighters) if (f.shakeT > 0) f.shakeT--; return; }
   frame++;
   for (const f of fighters) { if (f.hitGlow > 0) f.hitGlow--; if (f.hurtGlow > 0) f.hurtGlow--; }
+  if (game.mode === 'play' && game.roundState !== 'intro') for (const f of fighters) {
+    best(roundStats.alt, surf[clamp((f.x / CELL) | 0, 0, GW - 1)] * CELL - f.y, f.idx);
+    best(roundStats.speed, Math.hypot(f.vx, f.vy), f.idx);
+  }
   for (const f of fighters) { f.prev = f.inp; f.inp = getInput(f.idx); }
   latch.clear();
   for (const f of fighters) boostFx(f);
@@ -5926,19 +6020,20 @@ function render() {
   drawTexts(z);
   drawPursuePrompt(z);
   uiButtons = [];
-  if (game.mode === 'title') drawTitle();
+  if (game.mode === 'title') helpOpen ? drawHelp() : drawTitle();
   else if (game.mode === 'select') drawSelect();
   else { drawHUD(); drawRoundText(); }
   drawCrosshair();
-  if (paused) drawPause();
+  if (paused) helpOpen ? drawHelp() : drawPause();
   if (settingsOpen) { uiButtons = []; drawSettings(); }
-  else if (game.mode === 'title' || game.mode === 'select') button('SETTINGS', VW - 240, 24, 210, 50, openSettings);
+  else if (game.mode === 'select') button('SETTINGS', VW - 240, 24, 210, 50, openSettings);
 }
 // pulsing key prompt over an opponent you can chase down
 function drawPursuePrompt(z) {
   if (game.mode !== 'play' || paused || fighters.length < 2) return;
   for (const f of fighters) {
     if (isAI(f)) continue;
+    if (f.buried && !f.deepT && (!game.vsCPU || f.idx === 0)) txt('W  BURST OUT!', (f.x - cam.x) * z + VW / 2, (f.y - 100 - cam.y) * z + VH / 2, 18, `rgb(${f.skin.aura})`);
     if (f.deepT > 20) txt('F  ERUPT!', (f.x - cam.x) * z + VW / 2, (f.y - 100 - cam.y) * z + VH / 2, 18, `rgb(${f.skin.aura})`);
     const o = other(f);
     if (!canPursue(f, o)) continue;
@@ -6010,20 +6105,79 @@ function drawHUD() {
   }
   txt(`ROUND ${game.round}`, VW / 2, pad + 10, 18, '#fff');
 }
+function drawWreckReport(y0) {
+  const t = game.roundState === 'over' ? 1 : clamp((game.victoryT - 45) / 25, 0, 1);
+  if (t <= 0) return;
+  const who = r => r.who < 0 ? '' : fighters[r.who].skin.name, col = r => r.who < 0 ? '#ddd' : `rgb(${fighters[r.who].skin.aura})`;
+  const rows = [
+    ['Buildings toppled', String(roundStats.collapses), null],
+    ['City destroyed', Math.round(roundStats.cells * 0.035).toLocaleString() + ' tonnes', null],
+    ['Aircraft downed', String(roundStats.planes), null],
+    ['Slams', String(roundStats.slams), null],
+    ['Biggest hit', Math.round(roundStats.hit.v) + ' dmg', roundStats.hit],
+    ['Longest combo', roundStats.combo.v + ' hits', roundStats.combo],
+    ['Highest altitude', Math.round(roundStats.alt.v * PX_TO_M) + ' m', roundStats.alt],
+    ['Top speed', Math.round(roundStats.speed.v * 60 * PX_TO_M * 3.6).toLocaleString() + ' km/h', roundStats.speed],
+  ];
+  const w = 560, lh = 26, h = rows.length * lh + 54, x = VW / 2 - w / 2;
+  ctx.save(); ctx.globalAlpha = t;
+  ctx.fillStyle = 'rgba(8,6,16,0.72)'; ctx.fillRect(x, y0, w, h);
+  ctx.strokeStyle = 'rgba(255,200,120,0.6)'; ctx.lineWidth = 2; ctx.strokeRect(x, y0, w, h);
+  txt('WRECKAGE REPORT', VW / 2, y0 + 22, 20, '#ffcf8a');
+  rows.forEach(([label, val, rec], i) => {
+    const y = y0 + 50 + i * lh;
+    txt(label, x + 24, y, 16, '#cfc8d8', 'left');
+    txt(val, x + w * 0.62, y, 17, '#fff', 'center');
+    if (rec) txt(who(rec), x + w - 24, y, 14, col(rec), 'right');
+  });
+  ctx.restore();
+}
+const TIPS = [
+  'Left-click punches toward your cursor  -  HOLD it to charge a massive hit',
+  'W jumps  -  keep tapping it to keep climbing',
+  'Launch them, then press F to chase them down and SLAM them',
+  'Hold SPACE to charge a launch that bores straight through buildings',
+  'Q launches your opponent sky-high  -  E fires your projectile',
+  'Middle-click blocks  -  tap it just before a hit to PARRY',
+  'Shift toggles boost  -  press H any time for all the controls',
+];
+let tipsSeen = (() => { try { return +(localStorage.getItem('cataclysm-tips') || 0); } catch (e) { return 0; } })(), tipT = 0;
+function drawTips() {
+  if (game.mode !== 'play' || game.roundState !== 'fight' || tipsSeen >= TIPS.length || paused) return;
+  tipT++;
+  const life = 420, k = tipT % life, a = Math.min(1, k / 20, (life - 60 - k) / 20);
+  if (k === life - 1) { tipsSeen++; try { localStorage.setItem('cataclysm-tips', String(tipsSeen)); } catch (e) {} }
+  if (a <= 0) return;
+  // a small box tucked into the bottom-left corner, out of the fight's way
+  const W = Math.min(340, VW * 0.3), size = 14, lh = 18, pad = 12;
+  ctx.font = `900 ${size}px "Segoe UI", Impact, sans-serif`;
+  const lines = []; let cur = '';
+  for (const word of TIPS[tipsSeen].split(' ')) { const t = cur ? cur + ' ' + word : word; if (ctx.measureText(t).width > W - pad * 2 && cur) { lines.push(cur); cur = word; } else cur = t; }
+  if (cur) lines.push(cur);
+  const h = 26 + lines.length * lh + 8, x = 16, y = VH - 16 - h;
+  ctx.save(); ctx.globalAlpha = a;
+  ctx.fillStyle = 'rgba(0,0,0,0.6)'; ctx.fillRect(x, y, W, h);
+  ctx.fillStyle = 'rgba(255,207,58,0.85)'; ctx.fillRect(x, y, 3, h);
+  txt('TIP', x + pad, y + 13, 12, '#ffcf3a', 'left', false);
+  lines.forEach((l, i) => txt(l, x + pad, y + 30 + i * lh, size, '#eee', 'left', false));
+  ctx.restore();
+}
 function drawRoundText() {
+  drawTips();
   if (game.roundState === 'intro') {
     if (game.t < 70) { const s = 1 + Math.max(0, 12 - game.t) * 0.08; txt(`ROUND ${game.round}`, VW / 2, VH * 0.4, 72 * s, '#fff'); }
     else { const s = 1 + Math.max(0, 82 - game.t) * 0.12; txt('FIGHT!', VW / 2, VH * 0.4, 96 * s, '#ffcf3a'); }
   } else if (game.roundState === 'ko') {
     const s = 1 + Math.max(0, 20 - game.koT) * 0.1;
     txt('K.O.', VW / 2 + rand(-1, 1) * shake, VH * 0.38, 130 * s, '#ff3a3a');
-    if (game.victoryShown) { const W = fighters.find(f => !f.ko); txt(`${W.skin.name} WINS THE ROUND`, VW / 2, VH * 0.52, 34, `rgb(${W.skin.aura})`); }
+    if (game.victoryShown) { const W = fighters.find(f => !f.ko); txt(`${W.skin.name} WINS THE ROUND`, VW / 2, VH * 0.52, 34, `rgb(${W.skin.aura})`); drawWreckReport(VH * 0.58); }
   } else if (game.roundState === 'over') {
     const W = fighters[game.overWinner];
     txt(`${W.skin.name} WINS!`, VW / 2, VH * 0.34, 96, `rgb(${W.skin.aura})`);
     button('REMATCH', VW / 2 - 230, VH * 0.48, 210, 64, () => startMatch(game.vsCPU), W.skin.aura);
     button('MAIN MENU', VW / 2 + 20, VH * 0.48, 210, 64, () => { game.mode = 'title'; newRound(); });
     txt('(or ENTER / ESC)', VW / 2, VH * 0.48 + 90, 16, '#bbb');
+    drawWreckReport(VH * 0.48 + 110);
   }
 }
 // ---- clickable UI buttons (rebuilt every frame; clicks are matched against the last frame's layout)
@@ -6091,42 +6245,121 @@ function drawSettings() {
   button('BACK', VW / 2 + 20, by, 210, 54, closeSettings, '255,207,58');
   txt('Grey line = default.  Health applies from the next round.  ESC to go back', VW / 2, by + 80, 15, '#aaa');
 }
+const TITLE_MENU = [
+  ['VS CPU', '1', () => openSelect(true)],
+  ['2 PLAYERS', '2', () => openSelect(false)],
+  ['CONTROLS', 'H', () => { helpOpen = true; }],
+  ['SETTINGS', '', () => openSettings()],
+];
+function titleLayout() {
+  const x0 = Math.max(36, VW * 0.07), panelW = Math.min(400, VW * 0.3);
+  return { x0, panelW, leftW: VW - panelW - 40 - x0 - 40 };
+}
 function drawTitle() {
-  ctx.fillStyle = 'rgba(8,4,16,0.55)'; ctx.fillRect(0, 0, VW, VH);
-  const t = performance.now() / 1000;
-  txt('CATACLYSM', VW / 2 + Math.sin(t * 2) * 2, VH * 0.17, Math.min(130, VW / 7), '#ffcf3a');
-  txt('a fully destructible brawler', VW / 2, VH * 0.17 + Math.min(80, VW / 11), 24, '#fff');
-  const lines = [
-    ['', 'YOU (P1)', 'P2 (2-player)'],
-    ['Aim / face', 'MOUSE', '-'],
-    ['Attack (tap / HOLD to charge)', 'LEFT CLICK', 'Num4 / Num6'],
-    ['Cursor above / below you', 'uppercut / slam', 'Num8 / Num5'],
-    ['Energy blast at cursor (hold)', 'RIGHT CLICK', 'Num7'],
-    ['Special moves (every fighter has 2)', 'Q  /  E', 'Num/ Num*'],
-    ['Block (tap just before a hit = PARRY)', 'MIDDLE CLICK', 'Num1'],
-    ['Move  /  Jump  /  BOOST (hold: faster, higher)', 'A D / W / SHIFT', 'arrows / Num.'],
-    ['Dash (hold to charge)  /  Dodge', 'SPACE  /  C', 'Num0 / Num3'],
-    ['Chase a launched enemy & SLAM them', 'F', 'Num+']
-  ];
-  const y0 = VH * 0.33, lh = Math.min(28, VH * 0.04), cx = VW / 2;
-  for (let i = 0; i < lines.length; i++) {
-    const [a, b, c] = lines[i], col = i === 0 ? '#ffcf3a' : '#fff';
-    txt(a, cx - 120, y0 + i * lh, 18, '#ddd', 'right');
-    txt(b, cx - 20, y0 + i * lh, 18, col, 'center');
-    txt(c, cx + 150, y0 + i * lh, 18, col, 'center');
+  // darken the left two-thirds a little more so the menu reads over the live city
+  const g = ctx.createLinearGradient(0, 0, VW, 0);
+  g.addColorStop(0, 'rgba(8,4,16,0.78)'); g.addColorStop(0.55, 'rgba(8,4,16,0.45)'); g.addColorStop(1, 'rgba(8,4,16,0.25)');
+  ctx.fillStyle = g; ctx.fillRect(0, 0, VW, VH);
+  const t = performance.now() / 1000, L = titleLayout(), x0 = L.x0;
+  ctx.font = '900 100px "Segoe UI", Impact, sans-serif';
+  const tSize = Math.min(120, 100 * Math.min(L.leftW, 760) / ctx.measureText('CATACLYSM').width);
+  const ty = Math.max(70, VH * 0.2);
+  txt('CATACLYSM', x0 + Math.sin(t * 2) * 2, ty, tSize, '#ffcf3a', 'left');
+  txt('a fully destructible brawler', x0 + 4, ty + tSize * 0.62, 22, '#fff', 'left');
+  // menu
+  const bw = 340, bh = Math.min(62, VH * 0.075), gap = Math.min(16, VH * 0.02);
+  let y = ty + tSize * 0.62 + Math.max(40, VH * 0.07);
+  for (const [label, key, fn] of TITLE_MENU) {
+    button(label, x0, y, bw, bh, fn, label === 'VS CPU' ? '255,207,58' : null);
+    if (key) txt(key, x0 + bw + 18, y + bh / 2, 18, '#888', 'left', false);
+    y += bh + gap;
   }
-  const y1 = y0 + lines.length * lh + 14;
-  txt('Charge while moving - FASTER = HARDER hits  -  charge past halfway = ROCKET PUNCH at the cursor  -  dash/sprint + click = tackle', cx, y1, 17, '#ffb070');
-  txt('Launched? press any button to RECOVER mid-air  -  hold S in the air to METEOR FALL and land HARD  -  run up walls  -  hold dash to charge it', cx, y1 + 24, 17, '#ffb070');
-  const pulse = 0.6 + Math.sin(t * 4) * 0.4;
-  txt('[CLICK or 1] VS CPU        [2] 2 PLAYERS     (then pick fighters)', cx, y1 + 74, 34, `rgba(255,255,255,${pulse})`);
-  txt('Gamepad: stick + X attack (hold to charge), Y up attack, B blast, A jump, LB block, RB dodge, triggers dash', cx, VH - 26, 14, '#aaa');
+  txt('Faster = harder. Smash them through the city.', x0 + 2, y + 14, 17, '#ffb070', 'left');
+  txt('Mouse + keyboard  -  2 players share a keyboard  -  gamepads work too', VW / 2, VH - 22, 14, '#999', 'center', false);
+  drawUpdates(VW - L.panelW - 40, ty - 40, L.panelW);
+}
+// ===== what's new: shown on the title screen. Edit this list (newest first) whenever the game is updated.
+const UPDATES = {
+  date: 'Nov 30, 2026',
+  changes: [
+    'New main menu, and a full controls screen (H) with Player 2 keys',
+    'Hold W to keep jumping, no more mashing',
+    'Walls: hold into a wall to cling to it, hold into it + W to run up it',
+    'Buried under rubble? Press W to BURST OUT. Falling debris no longer stun-locks you, and jump/dodge gets you up off the ground',
+    'Planes and the blimp break apart into burning pieces when you smash through them or shoot them',
+    'Wreckage report at the end of each round: buildings toppled, biggest hit, top speed and more',
+    'Press H any time for the controls screen (also in the pause menu)',
+    'First-time tips in the bottom-left corner',
+  ],
+};
+function wrapText(s, maxW, size) {
+  ctx.font = `900 ${size}px "Segoe UI", Impact, sans-serif`;
+  const lines = []; let cur = '';
+  for (const word of s.split(' ')) { const t = cur ? cur + ' ' + word : word; if (ctx.measureText(t).width > maxW && cur) { lines.push(cur); cur = word; } else cur = t; }
+  if (cur) lines.push(cur);
+  return lines;
+}
+function drawUpdates(x, y, W) {
+  const size = 15, lh = 20, pad = 18;
+  const items = UPDATES.changes.map(c => wrapText(c, W - pad * 2 - 16, size));
+  const h = 64 + items.reduce((n, l) => n + l.length * lh + 10, 0);
+  ctx.save();
+  ctx.fillStyle = 'rgba(6,4,14,0.72)'; ctx.fillRect(x, y, W, h);
+  ctx.fillStyle = 'rgba(255,207,58,0.9)'; ctx.fillRect(x, y, 4, h);
+  txt("WHAT'S NEW", x + pad, y + 24, 20, '#ffcf3a', 'left', false);
+  txt('Updated ' + UPDATES.date, x + W - pad, y + 25, 13, '#aaa', 'right', false);
+  ctx.fillStyle = 'rgba(255,255,255,0.12)'; ctx.fillRect(x + pad, y + 44, W - pad * 2, 1);
+  let yy = y + 62;
+  for (const lines of items) {
+    txt('•', x + pad, yy, size, '#ffcf3a', 'left', false);
+    lines.forEach((l, i) => txt(l, x + pad + 16, yy + i * lh, size, '#eee', 'left', false));
+    yy += lines.length * lh + 10;
+  }
+  ctx.restore();
+}
+let helpOpen = false;
+// [what it does, player 1, player 2]
+const HELP = [
+  ['Move', 'A / D', 'Left / Right'],
+  ['Jump (keep tapping to keep climbing)', 'W', 'Up'],
+  ['Punch at the cursor  (tap: jab combo, HOLD: charge)', 'Left click', 'Num4 / Num6'],
+  ['Uppercut / slam  (cursor above / below you)', 'Left click', 'Num8 / Num5'],
+  ['Energy blast at the cursor (hold to charge)', 'Right click', 'Num7'],
+  ['Block  (tap right before a hit to PARRY)', 'Middle click', 'Num1'],
+  ['Dash  (HOLD to charge a launch through buildings)', 'Space', 'Num0'],
+  ['Dodge', 'C', 'Num3'],
+  ['Boost (tap to toggle)', 'Shift', 'Num .'],
+  ['Chase down & SLAM someone you launched', 'F', 'Num+'],
+  ['Special moves (every fighter has 2)', 'Q / E', 'Num/ / Num*'],
+  ['Meteor fall (in the air)', 'Hold S', 'Hold Down'],
+  ['Cling to a wall  /  run up it', 'Into wall  /  + W', 'Into wall / + Up'],
+  ['Pause  /  this screen', 'Esc  /  H', ''],
+];
+function drawHelp() {
+  ctx.fillStyle = 'rgba(4,2,10,0.88)'; ctx.fillRect(0, 0, VW, VH);
+  const n = HELP.length + 1, lh = Math.min(32, (VH - 260) / n), y0 = Math.max(120, VH / 2 - n * lh / 2 - 20);
+  const cx = VW / 2 + 60, c1 = cx + 110, c2 = cx + 320;
+  txt('CONTROLS', VW / 2, y0 - 64, 52, '#fff');
+  txt('PLAYER 1', c1, y0, 16, '#ffcf3a', 'center', false);
+  txt('PLAYER 2', c2, y0, 16, '#9ad0ff', 'center', false);
+  HELP.forEach(([what, k1, k2], i) => {
+    const y = y0 + (i + 1) * lh;
+    if (i % 2 === 0) { ctx.fillStyle = 'rgba(255,255,255,0.04)'; ctx.fillRect(cx - 520, y - lh / 2, 960, lh); }
+    txt(what, cx - 20, y, 17, '#e6e0ee', 'right', false);
+    txt(k1, c1, y, 18, '#ffcf3a', 'center', false);
+    txt(k2, c2, y, 16, '#9ad0ff', 'center', false);
+  });
+  const by = y0 + n * lh + 22;
+  txt('Faster = harder: moving attacks hit way harder. Launched? press any button to recover mid-air.', VW / 2, by, 15, '#ffb070', 'center', false);
+  txt('Gamepad: stick + X attack (hold to charge), Y up attack, B blast, A jump, LB block, RB dodge, triggers dash', VW / 2, by + 22, 13, '#999', 'center', false);
+  button('BACK', VW / 2 - 100, by + 44, 200, 50, () => { helpOpen = false; });
 }
 function drawPause() {
   ctx.fillStyle = 'rgba(0,0,0,0.55)'; ctx.fillRect(0, 0, VW, VH);
   const items = [
     ['RESUME', () => { paused = false; }],
     ['RESTART MATCH', () => { stopHums(); startMatch(game.vsCPU); }],
+    ['CONTROLS', () => { helpOpen = true; }],
     ['NEW ARENA', () => { paused = false; newRound(); }],
     ['SETTINGS', openSettings],
     ['MAIN MENU', () => { paused = false; game.mode = 'title'; newRound(); }],
