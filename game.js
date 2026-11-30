@@ -6821,26 +6821,38 @@ function drawTitle() {
   txt('Mouse + keyboard  -  2 players share a keyboard  -  gamepads work too', VW / 2, VH - 22, 14, '#999', 'center', false);
   drawUpdates(VW - L.panelW - 40, ty - 40, L.panelW);
 }
-// ===== what's new: shown on the title screen. Edit this list (newest first) whenever the game is updated.
-const UPDATES = {
-  date: 'Nov 30, 2026',
-  changes: [
-    'Fighters get visibly bruised and bloodied as they lose health',
-    'Rounds wait for you: read the wreckage report, then hit NEXT ROUND (Enter / Space)',
-    'Civilians! They walk the streets and offices, panic when you fight nearby, and die horribly by accident (blood & gore can be turned off in Settings)',
-    'A much bigger lake with a wooden cruiser and a rowboat to smash apart, plus seaweed, rocks and fish',
-    'Wider map: more city',
-    'Wrecked buildings keep their insides: falling floors take their rooms with them, smashed walls show the ruined concrete behind',
-    'New main menu, and a full controls screen (H) with Player 2 keys',
-    'Hold W to keep jumping, no more mashing',
-    'Walls: hold into a wall to cling to it, hold into it + W to run up it',
-    'Buried under rubble? Press W to BURST OUT. Falling debris no longer stun-locks you, and jump/dodge gets you up off the ground',
-    'Planes and the blimp break apart into burning pieces when you smash through them or shoot them',
-    'Wreckage report at the end of each round: buildings toppled, biggest hit, top speed and more',
-    'Press H any time for the controls screen (also in the pause menu)',
-    'First-time tips in the bottom-left corner',
-  ],
-};
+// ===== what's new: shown on the title screen. Each push adds a NEW entry at the top (newest first);
+// the panel shows only the newest entry's first few lines, older ones fold away behind "Older updates".
+const UPDATES = [
+  { date: 'Nov 30, 2026', title: 'Civilians & carnage', changes: [
+    'Civilians roam the city, panic near fights, and die horribly by accident (gore can be turned off in Settings)',
+    'Fighters get bruised and bloodied as they lose health',
+    'A much bigger lake: smashable boats, seaweed, rocks and fish',
+    'Rounds wait for you: hit NEXT ROUND (Enter / Space)',
+    'Wider map with more city',
+    'Wrecked buildings keep their insides',
+  ] },
+  { date: 'Nov 30, 2026', title: 'Parkour & menus', changes: [
+    'New main menu and a full controls screen (H)',
+    'Hold W to keep jumping',
+    'Hold into a wall to cling to it, + W to run up it',
+    'Buried under rubble? Press W to BURST OUT',
+    'Planes and the blimp break apart in the sky',
+    'Wreckage report after every round',
+    'First-time tips',
+  ] },
+  { date: 'Nov 30, 2026', title: 'First release', changes: ['CATACLYSM goes live!'] },
+];
+let updatesOpen = false, updScroll = 0;
+window.addEventListener('wheel', e => { if (updatesOpen && game.mode === 'title') updScroll = Math.max(0, updScroll + e.deltaY * 0.6); });
+function linkText(label, x, y, align, onClick) {
+  ctx.font = '900 13px "Segoe UI", Impact, sans-serif';
+  const w = ctx.measureText(label).width, x0 = align === 'right' ? x - w : x;
+  const hover = mouse.sx >= x0 - 4 && mouse.sx <= x0 + w + 4 && mouse.sy >= y - 10 && mouse.sy <= y + 10;
+  txt(label, x, y, 13, hover ? '#fff' : '#ffcf3a', align, false);
+  if (hover) { ctx.fillStyle = '#fff'; ctx.fillRect(x0, y + 8, w, 1); }
+  uiButtons.push({ x: x0 - 4, y: y - 10, w: w + 8, h: 20, onClick });
+}
 function wrapText(s, maxW, size) {
   ctx.font = `900 ${size}px "Segoe UI", Impact, sans-serif`;
   const lines = []; let cur = '';
@@ -6849,21 +6861,42 @@ function wrapText(s, maxW, size) {
   return lines;
 }
 function drawUpdates(x, y, W) {
-  const size = 15, lh = 20, pad = 18;
-  const items = UPDATES.changes.map(c => wrapText(c, W - pad * 2 - 16, size));
-  const h = 64 + items.reduce((n, l) => n + l.length * lh + 10, 0);
+  const size = 15, lh = 20, pad = 18, maxH = VH - y - 24;
+  // rows: [kind, text]; collapsed = the newest update's first few lines only
+  const rows = [];
+  const groups = updatesOpen ? UPDATES : [UPDATES[0]];
+  groups.forEach((g, gi) => {
+    if (updatesOpen) rows.push(['head', g.title + '  -  ' + g.date]);
+    const list = updatesOpen ? g.changes : g.changes.slice(0, 4);
+    for (const ch of list) rows.push(['item', wrapText(ch, W - pad * 2 - 16, size)]);
+    if (!updatesOpen && g.changes.length > 4) rows.push(['more', '+ ' + (g.changes.length - 4) + ' more']);
+  });
+  const rowH = r => r[0] === 'item' ? r[1].length * lh + 10 : 30;
+  const contentH = rows.reduce((n, r) => n + rowH(r), 0);
+  const h = Math.min(maxH, 64 + contentH + 26);
+  updScroll = Math.min(updScroll, Math.max(0, 64 + contentH + 26 - h));
   ctx.save();
-  ctx.fillStyle = 'rgba(6,4,14,0.72)'; ctx.fillRect(x, y, W, h);
+  ctx.fillStyle = 'rgba(6,4,14,0.78)'; ctx.fillRect(x, y, W, h);
   ctx.fillStyle = 'rgba(255,207,58,0.9)'; ctx.fillRect(x, y, 4, h);
   txt("WHAT'S NEW", x + pad, y + 24, 20, '#ffcf3a', 'left', false);
-  txt('Updated ' + UPDATES.date, x + W - pad, y + 25, 13, '#aaa', 'right', false);
+  txt('Updated ' + UPDATES[0].date, x + W - pad, y + 25, 13, '#aaa', 'right', false);
   ctx.fillStyle = 'rgba(255,255,255,0.12)'; ctx.fillRect(x + pad, y + 44, W - pad * 2, 1);
-  let yy = y + 62;
-  for (const lines of items) {
-    txt('•', x + pad, yy, size, '#ffcf3a', 'left', false);
-    lines.forEach((l, i) => txt(l, x + pad + 16, yy + i * lh, size, '#eee', 'left', false));
-    yy += lines.length * lh + 10;
+  // the list, clipped to the panel (scrolls with the mouse wheel when expanded)
+  ctx.save(); ctx.beginPath(); ctx.rect(x, y + 48, W, h - 48 - 30); ctx.clip();
+  let yy = y + 62 - (updatesOpen ? updScroll : 0);
+  for (const r of rows) {
+    if (r[0] === 'head') { txt(r[1], x + pad, yy + 4, 13, '#ffb070', 'left', false); }
+    else if (r[0] === 'more') txt(r[1], x + pad + 16, yy, 13, '#999', 'left', false);
+    else {
+      txt('•', x + pad, yy, size, '#ffcf3a', 'left', false);
+      r[1].forEach((l, i) => txt(l, x + pad + 16, yy + i * lh, size, '#eee', 'left', false));
+    }
+    yy += rowH(r);
   }
+  ctx.restore();
+  // footer link
+  if (UPDATES.length > 1 || UPDATES[0].changes.length > 4)
+    linkText(updatesOpen ? 'Show less  ▲' : 'Older updates  ▼', x + W - pad, y + h - 16, 'right', () => { updatesOpen = !updatesOpen; updScroll = 0; });
   ctx.restore();
 }
 let helpOpen = false;
