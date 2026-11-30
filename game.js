@@ -65,7 +65,7 @@ const SMASH_SPEED = 7;   // moving faster than this smashes furniture you pass t
 
 // ------------------------------------------------------------- materials
 const AIR = 0, DIRT = 1, GRASS = 2, STONE = 3, BRICK = 4, CONCRETE = 5,
-      GLASS = 6, METAL = 7, WOOD = 8, BEDROCK = 9;
+      GLASS = 6, METAL = 7, WOOD = 8, BEDROCK = 9, CRYSTAL = 10, BONE = 11;
 const MATS = [
   { hp: 0, c: [0, 0, 0], v: 0 },
   { hp: 1.0, c: [112, 80, 52], v: 16 },   // dirt
@@ -76,9 +76,11 @@ const MATS = [
   { hp: 0.2, c: [160, 215, 240], v: 12, a: 140 }, // glass
   { hp: 4.5, c: [112, 124, 140], v: 6 },  // metal (steel)
   { hp: 0.7, c: [146, 102, 58], v: 14 },  // wood
-  { hp: Infinity, c: [38, 34, 44], v: 8 } // bedrock
+  { hp: Infinity, c: [38, 34, 44], v: 8 }, // bedrock
+  { hp: 0.9, c: [158, 118, 236], v: 26, a: 235 }, // crystal
+  { hp: 1.3, c: [222, 210, 180], v: 12 }  // fossil bone
 ];
-const DUSTCOL = [null, '140,110,80', '120,140,90', '170,168,165', '175,115,95', '180,176,170', '210,230,240', '150,150,160', '165,135,95', null];
+const DUSTCOL = [null, '140,110,80', '120,140,90', '170,168,165', '175,115,95', '180,176,170', '210,230,240', '150,150,160', '165,135,95', null, '200,170,255', '225,215,190'];
 
 // Interior decoration palette (back walls + furniture): no collision, but breakable
 const DECO = [
@@ -92,9 +94,10 @@ const DECO = [
   [210, 212, 215], [120, 180, 230], [44, 36, 32],            // 20 appliance, 21 water, 22 baseboard
   [180, 140, 60], [90, 120, 160],                            // 23 frame, 24 art
   [64, 132, 52], [104, 170, 70],                             // 25-26 grass tufts
-  [50, 46, 48]                                               // 27 ruined inner wall (exposed concrete)
+  [50, 46, 48],                                              // 27 ruined inner wall (exposed concrete)
+  [196, 192, 176], [62, 60, 58], [40, 90, 170], [84, 92, 80] // 28 station tile, 29 tunnel wall, 30 sign blue, 31 bunker paint
 ];
-const D_GRASS1 = 25, D_GRASS2 = 26, D_RUIN = 27;
+const D_GRASS1 = 25, D_GRASS2 = 26, D_RUIN = 27, D_TILE = 28, D_TUNNEL = 29, D_SIGN = 30, D_BUNKER = 31;
 // smashing a back wall exposes the ruined structure behind it; only big blasts clear that too
 function ruinBack(i, power) {
   if (back[i] === D_RUIN) { if (power >= 3) back[i] = 0; }
@@ -618,6 +621,7 @@ function dressMountain(m) {
   fireLookout(m.peak);
 }
 function carveCave(cx, cy, rx, ry, pool) {
+  caveList.push({ cx, cy, rx, ry });
   for (let y = Math.floor(cy - ry - 2); y <= cy + ry + 2; y++) for (let x = Math.floor(cx - rx - 2); x <= cx + rx + 2; x++) {
     if (x < 4 || x >= GW - 4 || y <= GROUND_ROW + 20 || y >= GH - 6) continue;
     const e = ((x - cx) / rx) ** 2 + ((y - cy) / ry) ** 2 + Math.sin(x * 0.4 + y * 0.3) * 0.12;
@@ -666,7 +670,7 @@ function makeLake(x0, L) {
 }
 function genLevel() {
   water.fill(0); wstill.fill(0); waterCount = 0; waterList = []; pendingWater = []; lakeInfo = null; lakeLife = { weeds: [], fish: [] };
-  grid.fill(0); shade.fill(0); dmg.fill(0); back.fill(0); prop.fill(0); dshade.fill(0); loose.fill(0); stain.fill(0);
+  grid.fill(0); shade.fill(0); dmg.fill(0); back.fill(0); prop.fill(0); dshade.fill(0); loose.fill(0); stain.fill(0); caveList = [];
   structs = [];
   const base = GROUND_ROW;
   const p1 = rand(0, 6.28), p2 = rand(0, 6.28), amp = rand(4, 10);
@@ -709,13 +713,16 @@ function genLevel() {
   if (lakeLeft) {
     const lx = Math.floor(rand(90, s1 - 60 - L));
     makeLake(lx, L);
-    fillSide(8, lx - 10); fillSide(lx + L + 10, s1 - 12); fillSide(s2 + 12, mx0 + 30);
+    fillSide(8, lx - 10); fillSide(lx + L + 80, s1 - 12); fillSide(s2 + 12, mx0 + 30);
+    buildLakeside(-1);
   } else {
     const lx = Math.floor(rand(s2 + 60, GW - 90 - L));
     makeLake(lx, L);
-    fillSide(mx0 + MW - 30, s1 - 12); fillSide(s2 + 12, lx - 10); fillSide(lx + L + 10, GW - 8);
+    fillSide(mx0 + MW - 30, s1 - 12); fillSide(s2 + 12, lx - 80); fillSide(lx + L + 10, GW - 8);
+    buildLakeside(1);
   }
   dressMountain(mountainInfo);
+  buildUnderground();
 
   bedrockList = [];
   for (let i = 0; i < N; i++) if (grid[i] === BEDROCK) bedrockList.push(i);
@@ -1206,7 +1213,8 @@ function bodyVsFighter(b, f) {
     envSfx(f.x, f.y, () => { Sfx.crumble(clamp(fsp / 30, 0.3, 1)); });
     if (b.M <= 0) return;
   }
-  if (b.plane != null || b.wreck) {
+  if (b.train && Math.hypot(f.vx, f.vy) > 22) { derailTrain(b, 'DERAILED!'); splitBody(b, f.x, f.y - 30, 10); if (b.M <= 0) return; }
+  if (b.plane != null || b.wreck || b.train) {
     const fsp = Math.hypot(f.vx, f.vy);
     f.vx *= 0.97; f.vy *= 0.97;
     rebuildBody(b);
@@ -1286,6 +1294,8 @@ function breakBoat(b, px, py, imp) {
 const wetAt = (x, y) => { const gx = (x / CELL) | 0, gy = (y / CELL) | 0; if (gx < 0 || gx >= GW || gy < 0 || gy >= GH) return false; const i = gy * GW + gx; return !!water[i] && !grid[i]; };
 function updateLakeLife() {
   const L = lakeLife;
+  const cab = lakeInfo && lakeInfo.cabin;
+  if (cab && frame % 9 === 0 && solidPt(cab.chim, cab.chimY + 4)) addDust(cab.chim + rand(-3, 3), cab.chimY - 2, rand(-0.3, 0.6), -rand(0.4, 0.9), rand(10, 18), rand(120, 200), '190,190,195');
   // seaweed: torn loose if the bed under it is gone, the water drained, or something tore through it
   if (frame % 20 === 0) for (let k = L.weeds.length - 1; k >= 0; k--) {
     const w = L.weeds[k];
@@ -1378,13 +1388,20 @@ const CIV_CUTS = [0, 2, 4, 6, 8]; // links that can be severed: head, arms, legs
 const pick = a => a[(Math.random() * a.length) | 0];
 function spawnCivs() {
   civs = []; blood = [];
+  const dk = lakeInfo && lakeInfo.dock;
+  if (dk && SET.civs >= 1) for (const k of [0, 1]) {
+    const x = (dk.end - dk.out * k * 22) * CELL + 2;
+    civs.push({ x, y: dk.y * CELL, vx: 0, vy: 0, dir: dk.out, h: rand(58, 64), speed: 0.6, ph: 0, fear: 0, idleT: 1e9, idle: true, onGround: true, alive: true,
+      shirt: pick(['70,110,60', '170,60,40', '200,170,90']), pants: pick(CIV_PANTS), skin: pick(CIV_SKINS), hair: pick(CIV_HAIR), fisher: { ph: rand(0, 6), bite: 0 }, hat: true });
+  }
   const n = Math.round(SET.civs);
   for (let tries = 0; civs.length < n && tries < n * 60; tries++) {
     const gx = 30 + ((Math.random() * (GW - 60)) | 0);
     if (spawnCols.some(c => Math.abs(gx - c) < 40)) continue;
     const spots = [];
-    for (let y = 40; y < DEEP_ROW; y++) {
+    for (let y = 40; y < GH - 8; y++) {
       const i = y * GW + gx;
+      if (y >= DEEP_ROW && back[(y - 5) * GW + gx] !== D_TILE) continue;
       if (!grid[i] || grid[i] === GLASS || grid[i - GW] || water[i - GW]) continue;
       let ok = true;
       for (let k = 2; k <= 15; k++) if (grid[i - k * GW] || water[i - k * GW]) { ok = false; break; }
@@ -1504,6 +1521,8 @@ function updateLivingCiv(c, loud) {
   if (near && nd < 380 && loud.length) { c.fear = Math.max(c.fear, 240); c.dir = c.x < near.x ? -1 : 1; }
   if (c.fear > 0) c.fear--;
   const run = c.fear > 0;
+  if (c.fisher && run) c.fisher = null; // drops the rod and legs it
+  if (c.fisher) { c.idle = true; c.dir = lakeInfo.dock.out; c.idleT = 1e9; }
   if (!run && --c.idleT <= 0) { c.idle = Math.random() < 0.35; if (!c.idle && Math.random() < 0.5) c.dir = -c.dir; c.idleT = rand(80, 420); }
   // killed by anything big and fast
   for (const f of fighters) {
@@ -1630,6 +1649,15 @@ function drawCivs(z) {
     const P = c.alive ? civPose(c) : c.pts.map(p => [p.x, p.y]);
     if (Math.abs(P[2][0] - cam.x) > hw + 200 || Math.abs(P[2][1] - cam.y) > hh + 200) continue;
     drawCivBody(P, c, true); drawCivBody(P, c, false);
+    if (c.alive && c.hat) { const [hx, hy] = P[0], r = c.h * 0.085; ctx.fillStyle = 'rgb(200,180,120)'; ctx.fillRect(hx - r * 1.9, hy - r * 0.9, r * 3.8, 2); ctx.fillRect(hx - r, hy - r * 1.9, r * 2, r); }
+    if (c.alive && c.fisher) {
+      const [hx, hy] = P[6], d = c.dir, t = frame / 60, F = c.fisher;
+      const tipX = hx + d * 46, tipY = hy - 34 + Math.sin(t * 1.3 + F.ph) * 2;
+      ctx.strokeStyle = 'rgb(90,60,30)'; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(hx - d * 6, hy + 4); ctx.lineTo(tipX, tipY); ctx.stroke();
+      const wy = lakeInfo.level * CELL + 2, bx = tipX + d * 34, by = wy + Math.sin(t * 2 + F.ph) * 1.5 + (Math.sin(t * 0.7 + F.ph) > 0.93 ? 4 : 0);
+      ctx.strokeStyle = 'rgba(230,230,230,0.6)'; ctx.lineWidth = 0.8; ctx.beginPath(); ctx.moveTo(tipX, tipY); ctx.quadraticCurveTo(tipX + d * 20, (tipY + by) / 2 + 12, bx, by); ctx.stroke();
+      ctx.fillStyle = '#e23'; ctx.beginPath(); ctx.arc(bx, by, 2.4, 0, 6.2832); ctx.fill();
+    }
     if (c.cut && SET.gore >= 0.5) { // stumps
       ctx.fillStyle = 'rgb(150,14,20)';
       for (let k = 0; k < CIV_LINKS.length; k++) if (c.cut[k]) for (const j of CIV_LINKS[k].slice(0, 2)) { ctx.beginPath(); ctx.arc(P[j][0], P[j][1], 2.8, 0, 6.2832); ctx.fill(); }
@@ -1684,6 +1712,295 @@ function fighterBleed() {
       bleed(p[0] + rand(-3, 3), p[1] + rand(0, 6), f.vx * 0.6, f.vy * 0.6, 1);
     }
   }
+}
+// ============================================================ underground
+// A metro line runs under the whole map (with two stations and stairs up to the street),
+// some caves glitter with crystals, sealed gas pockets wait to be cracked open, water mains
+// run under the streets, and somewhere deep down there's an old bunker and a T-rex.
+let caveList = [], subway = null, crystals = [], gasPockets = [], fossilFound = false, trainT = 600, trainDir = 1;
+function stampDisk(cx, cy, r, m) { for (let y = Math.floor(cy - r); y <= cy + r; y++) for (let x = Math.floor(cx - r); x <= cx + r; x++) if ((x - cx) ** 2 + (y - cy) ** 2 <= r * r + 0.3) setRaw(x, y, m); }
+function stampLine(x0, y0, x1, y1, w, m) { const n = Math.ceil(Math.hypot(x1 - x0, y1 - y0)); for (let k = 0; k <= n; k++) stampDisk(x0 + (x1 - x0) * k / n, y0 + (y1 - y0) * k / n, w / 2, m); }
+const ugClear = (x, y) => { if (x < 0 || x >= GW || y < 0 || y >= GH) return; const i = y * GW + x; grid[i] = 0; prop[i] = 0; };
+const ugBack = (x, y, d, sh = 0) => { if (x < 0 || x >= GW || y < 0 || y >= GH) return; const i = y * GW + x; back[i] = d; dshade[i] = sh; };
+const cityCol = x => !(lakeInfo && x > lakeInfo.x0 - 40 && x < lakeInfo.x1 + 40) && !(mountainInfo && x > mountainInfo.x0 - 40 && x < mountainInfo.x1 + 40);
+function buildUnderground() {
+  crystals = []; gasPockets = []; fossilFound = false; trainT = Math.floor(rand(300, 700)); trainDir = Math.random() < 0.5 ? 1 : -1;
+  const rail = GROUND_ROW + 118, top = rail - 34;
+  subway = { rail, top, stations: [] };
+  // --- the tunnel: concrete lining, a steel rail, grimy walls with lamps and cables
+  for (let x = 0; x < GW; x++) {
+    for (let y = top; y < rail; y++) { ugClear(x, y); ugBack(x, y, D_TUNNEL, ((x * 7 + y * 3) % 9) - 4); }
+    for (let y = top - 3; y < top; y++) if (x > 2 && x < GW - 3) setRaw(x, y, CONCRETE);
+    if (x > 2 && x < GW - 3) { setRaw(x, rail, METAL); for (let y = rail + 1; y < rail + 4; y++) setRaw(x, y, CONCRETE); }
+    else for (let y = rail; y < rail + 4; y++) setRaw(x, y, BEDROCK);
+    ugBack(x, top + 6, D_METAL, -20);
+    if (x % 48 < 3) for (let y = top + 1; y < top + 3; y++) ugBack(x, y, D_LAMP);
+  }
+  // --- stations: a tall tiled hall with a hanging mezzanine above the tracks and stairs up to the street
+  const SW = 100;
+  for (let tries = 0; tries < 300 && subway.stations.length < 2; tries++) {
+    const sx = Math.floor(rand(60, GW - SW - 260));
+    // the hall is deep underground; only the street exit (where the stairs come up) needs open ground
+    const ex0 = sx + SW - 18 + 2 * (rail - 36 - surf[sx + SW]);
+    let ok = ex0 < GW - 30 && !subway.stations.some(t => Math.abs(sx - t) < SW + 260);
+    for (let x = sx - 10; x < ex0 + 10 && ok; x++) if (!cityCol(x)) ok = false;
+    for (let x = ex0 - 44; x < ex0 + 10 && ok; x++) if (spawnCols.some(c => Math.abs(x - c) < 30)) ok = false;
+    if (!ok) continue;
+    subway.stations.push(sx);
+    const htop = rail - 62, mz = rail - 36;
+    for (let x = sx; x < sx + SW; x++) {
+      for (let y = htop; y < rail; y++) { ugClear(x, y); ugBack(x, y, D_TILE, ((x + y) % 6 === 0 ? -14 : 0) + ((x % 12 === 0 || y % 8 === 0) ? -8 : 0)); }
+      for (let y = htop - 3; y < htop; y++) setRaw(x, y, CONCRETE);
+      if (x >= sx + 14 && x < sx + SW - 14) for (let y = mz; y < mz + 3; y++) setRaw(x, y, CONCRETE);       // mezzanine
+      if (x >= sx + 14 && x < sx + SW - 14 && (x - sx) % 18 === 0) for (let y = htop; y < mz; y++) setRaw(x, y, METAL); // hangers
+      if ((x - sx) % 24 < 3) for (let y = htop + 1; y < htop + 3; y++) ugBack(x, y, D_LAMP);
+    }
+    for (const wx of [sx - 3, sx - 2, sx - 1, sx + SW, sx + SW + 1, sx + SW + 2]) for (let y = htop - 3; y < top; y++) setRaw(wx, y, CONCRETE); // hall end walls
+    for (let x = sx + 36; x < sx + 64; x++) for (let y = rail - 31; y < rail - 25; y++) ugBack(x, y, D_SIGN, (y === rail - 28 && x > sx + 39 && x < sx + 61) ? 120 : 0); // station sign
+    for (let x = sx + 20; x < sx + SW - 20; x += 22) for (let k = 0; k < 9; k++) { prop[(mz - 1) * GW + x + k] = D_WOOD_D; if (k === 0 || k === 8) prop[(mz - 2) * GW + x + k] = D_METAL; } // benches
+    // stairs: a tiled passage climbing up and right to a street entrance with a steel canopy
+    const x0 = sx + SW - 18;
+    let fy = mz, x = x0;
+    while (x < GW - 4 && fy > surf[x] - 1) {
+      for (let y = fy - 18; y < fy; y++) { ugClear(x, y); if (y > surf[x]) ugBack(x, y, D_TILE, (y % 6 === 0 ? -10 : 0)); }
+      for (let y = fy; y < fy + 3; y++) setRaw(x, y, CONCRETE);
+      if ((x - x0) % 2 === 1) fy--;
+      x++;
+    }
+    for (let y = fy - 18; y < surf[x]; y++) ugClear(x, y);
+    const ex = x;
+    let open = true; for (let k = -18; k < 4; k++) if (grid[(surf[ex] - 24) * GW + ex + k] || grid[(surf[ex] - 30) * GW + ex + k]) open = false;
+    if (open) for (let k = -4; k < 22; k++) for (let y = surf[ex] - 22; y < surf[ex] - 20; y++) setRaw(ex - 18 + k, y, METAL); // canopy
+    if (open) for (const px of [ex - 18, ex + 2]) for (let y = surf[ex] - 20; y < surf[px] + 1; y++) setRaw(px, y, METAL);
+    if (open) for (let k = 0; k < 14; k++) for (let y = surf[ex] - 27; y < surf[ex] - 22; y++) ugBack(ex - 14 + k, y, D_SIGN, y === surf[ex] - 25 && k > 2 && k < 11 ? 120 : 0);
+  }
+  // --- water mains under the streets: steel pipes full of water, capped at the ends
+  const PY = GROUND_ROW + 22;
+  let run = [];
+  const flushPipe = () => {
+    if (run.length >= 80) {
+      for (const x of run) {
+        for (const y of [PY - 4, PY - 3, PY + 3, PY + 4]) setRaw(x, y, METAL);
+        for (let y = PY - 2; y <= PY + 2; y++) { ugClear(x, y); pendingWater.push([x, y]); }
+      }
+      for (const x of [run[0] - 1, run[0] - 2, run[run.length - 1] + 1, run[run.length - 1] + 2]) for (let y = PY - 4; y <= PY + 4; y++) setRaw(x, y, METAL);
+    }
+    run = [];
+  };
+  for (let x = 10; x < GW - 10; x++) {
+    const ok = cityCol(x) && surf[x] < PY - 7 && !subway.stations.some(t => x > t - 12 && x < t + 220);
+    if (ok) run.push(x); else flushPipe();
+  }
+  flushPipe();
+  // --- the bunker: thick concrete, a steel door, and someone's end-of-the-world supplies
+  for (let tries = 0; tries < 60; tries++) {
+    const bx = Math.floor(rand(80, GW - 160)), by = rail + 34, BW = 64, BH = 26;
+    if (!cityCol(bx) || !cityCol(bx + BW)) continue;
+    for (let y = by - 4; y < by + BH + 4; y++) for (let x = bx - 4; x < bx + BW + 4; x++) {
+      const wall = y < by || y >= by + BH || x < bx || x >= bx + BW;
+      if (wall) setRaw(x, y, x >= bx + BW && y >= by + BH - 18 && y < by + BH ? METAL : CONCRETE);
+      else { ugClear(x, y); ugBack(x, y, D_BUNKER, (y - by) % 7 === 0 ? -10 : 0); }
+    }
+    const F = by + BH - 1, P = (x, y, d) => { prop[y * GW + x] = d; };
+    for (let x = bx + 3; x < bx + 17; x++) { P(x, F - 3, D_RED); P(x, F - 9, D_RED); } for (const x of [bx + 3, bx + 16]) for (let y = F - 10; y <= F; y++) P(x, y, D_METAL); // bunk beds
+    for (let x = bx + 24; x < bx + 40; x++) for (const y of [F - 6, F - 12, F - 18]) { P(x, y, D_WOOD_D); if ((x * 3) % 4 === 0) { P(x, y - 1, [D_RED, D_GREEN, D_METAL, D_APPL][x % 4]); P(x, y - 2, [D_RED, D_GREEN, D_METAL, D_APPL][x % 4]); } } // shelves of cans
+    for (let x = bx + 46; x < bx + 58; x++) P(x, F - 5, D_WOOD_L); for (const x of [bx + 47, bx + 57]) for (let y = F - 4; y <= F; y++) P(x, y, D_WOOD_L); // table
+    P(bx + 50, F - 6, D_METAL); P(bx + 51, F - 6, D_METAL); P(bx + 52, F - 6, D_GLOW); // radio
+    for (let x = bx + 46; x < bx + 58; x++) for (let y = by + 4; y < by + 11; y++) P(x, y, (x + y) % 5 === 0 ? D_GREEN : D_PAPER); // map on the wall
+    P(bx + 30, by + 1, D_LAMP); P(bx + 31, by + 1, D_LAMP);
+    subway.bunker = { x: bx, y: by };
+    break;
+  }
+  // --- a T-rex, deep in the rock
+  for (let tries = 0; tries < 60; tries++) {
+    const X = Math.floor(rand(120, GW - 120)), Y = GH - 70;
+    if (subway.bunker && Math.abs(X - subway.bunker.x - 32) < 140) continue;
+    const spine = [[X - 62, Y + 8], [X - 40, Y + 4], [X - 18, Y + 1], [X, Y], [X + 16, Y - 2], [X + 30, Y - 6], [X + 38, Y - 13], [X + 42, Y - 18]];
+    for (let j = 0; j < spine.length - 1; j++) { // beaded vertebrae, tapering down the tail
+      const [ax, ay] = spine[j], [bx2, by2] = spine[j + 1], n = Math.ceil(Math.hypot(bx2 - ax, by2 - ay) / 3);
+      for (let k = 0; k < n; k++) { const t = k / n, w = j < 2 ? 1 + j * 0.6 + t * 0.6 : 2.6; stampDisk(ax + (bx2 - ax) * t, ay + (by2 - ay) * t, w * 0.75, BONE); }
+    }
+    for (let k = 0; k < 7; k++) { const rx = X + 4 + k * 4, ry = Y - 1 - k * 0.6, l = 13 + Math.sin(k * 0.6) * 4; stampLine(rx, ry, rx - 3, ry + l * 0.6, 1.4, BONE); stampLine(rx - 3, ry + l * 0.6, rx + 1, ry + l, 1.2, BONE); } // ribs
+    stampDisk(X, Y + 3, 4, BONE); stampLine(X - 5, Y, X + 6, Y + 1, 3, BONE); // pelvis
+    for (const o of [0, -4]) { stampLine(X + o, Y + 4, X + 6 + o, Y + 18, 3.4, BONE); stampLine(X + 6 + o, Y + 18, X - 2 + o, Y + 30, 2.4, BONE); stampLine(X - 2 + o, Y + 30, X + 8 + o, Y + 31, 1.8, BONE); } // legs
+    stampLine(X + 28, Y + 2, X + 32, Y + 8, 1.4, BONE); stampLine(X + 32, Y + 8, X + 35, Y + 7, 1.2, BONE); // tiny arms
+    for (let y = -7; y <= 7; y++) for (let x = -12; x <= 12; x++) if ((x / 12) ** 2 + (y / 7) ** 2 <= 1 && !(y > 2 && y < 4)) setRaw(X + 52 + x, Y - 18 + y, BONE); // skull + jaw
+    stampDisk(X + 56, Y - 21, 2.2, STONE); stampDisk(X + 48, Y - 20, 1.6, STONE); // eye socket, skull opening
+    for (let x = -10; x <= 11; x += 2) setRaw(X + 52 + x, Y - 15, BONE); // teeth
+    subway.fossil = { x: X, y: Y };
+    break;
+  }
+  // --- crystals: clusters of glowing spikes in some of the caves
+  for (const cv of caveList) {
+    if (Math.random() > 0.45 || cv.cy < GROUND_ROW + 50) continue;
+    const tint = Math.random() < 0.5 ? '170,120,255' : '90,200,255';
+    for (let c = 0; c < 3 + ((Math.random() * 4) | 0); c++) {
+      const ang = rand(0, 6.28), dx = Math.cos(ang), dy = Math.sin(ang);
+      let px = cv.cx, py = cv.cy, k = 0;
+      while (k++ < 120 && !solidPt(px * CELL, py * CELL)) { px += dx; py += dy; }
+      if (k >= 120) continue;
+      const bx = Math.round(px - dx), by = Math.round(py - dy), idx = [];
+      for (let sp = 0; sp < 3 + ((Math.random() * 4) | 0); sp++) {
+        const a = Math.atan2(-dy, -dx) + rand(-0.6, 0.6), L = rand(4, 12), w0 = rand(1.6, 2.6);
+        for (let t = 0; t < L; t += 0.5) {
+          const w = w0 * (1 - t / L) + 0.4, cxp = bx + Math.cos(a) * t, cyp = by + Math.sin(a) * t;
+          for (let yy = Math.floor(cyp - w); yy <= cyp + w; yy++) for (let xx = Math.floor(cxp - w); xx <= cxp + w; xx++) {
+            if (xx < 3 || xx >= GW - 3 || yy < 0 || yy >= GH || (xx - cxp) ** 2 + (yy - cyp) ** 2 > w * w) continue;
+            const i = yy * GW + xx; if ((grid[i] && grid[i] !== CRYSTAL) || back[i] || (yy >= top - 4 && yy <= rail + 4)) continue;
+            if (!grid[i]) { grid[i] = CRYSTAL; shade[i] = Math.round(((xx + yy) % 3 === 0 ? 26 : -8) + t * 2 + rand(-6, 6)); idx.push(i); }
+          }
+        }
+      }
+      if (idx.length) crystals.push({ x: bx * CELL, y: by * CELL, idx, n0: idx.length, left: 1, tint });
+    }
+  }
+  // --- gas pockets: sealed hollows of glowing gas in solid rock that go off when cracked
+  for (let tries = 0; tries < 200 && gasPockets.length < 8; tries++) {
+    const x = Math.floor(rand(60, GW - 60)), y = Math.floor(Math.random() < 0.5 ? rand(GROUND_ROW + 40, top - 14) : rand(rail + 16, GH - 30)), r = rand(5, 10);
+    let ok = true;
+    for (let yy = Math.floor(y - r - 4); yy <= y + r + 4 && ok; yy++) for (let xx = Math.floor(x - r * 1.4 - 4); xx <= x + r * 1.4 + 4; xx++) { const m = grid[yy * GW + xx]; if (m !== STONE && m !== DIRT) { ok = false; break; } }
+    if (!ok || gasPockets.some(p => Math.hypot(p.gx - x, p.gy - y) < 60)) continue;
+    const rim = [];
+    for (let yy = Math.floor(y - r - 2); yy <= y + r + 2; yy++) for (let xx = Math.floor(x - r * 1.4 - 2); xx <= x + r * 1.4 + 2; xx++) {
+      const e = ((xx - x) / (r * 1.4)) ** 2 + ((yy - y) / r) ** 2;
+      if (e <= 1) ugClear(xx, yy);
+      else if (e <= 1.45) rim.push(yy * GW + xx);
+    }
+    gasPockets.push({ gx: x, gy: y, x: x * CELL, y: y * CELL, r: r * CELL, rim, fuse: -1, ph: rand(0, 6) });
+  }
+}
+function spawnTrain(dir) {
+  const rail = subway.rail, cells = [], decos = [], CAR = 112, gap = 5, L = CAR * 2 + gap, x0 = dir > 0 ? -L - 30 : GW + 30;
+  for (let car = 0; car < 2; car++) {
+    const cx0 = car * (CAR + gap);
+    for (let lx = 0; lx < CAR; lx++) for (let ly = 0; ly < 29; ly++) {
+      const gx = x0 + cx0 + lx, gy = rail - 29 + ly, nose = (dir > 0 ? car === 1 && lx > CAR - 8 : car === 0 && lx < 8);
+      const edgeX = dir > 0 ? CAR - 1 - lx : lx, cut = nose && ly < 8 - edgeX; // rounded nose
+      if (cut) continue;
+      if (ly >= 26) { if ((lx % 28 > 4 && lx % 28 < 12)) cells.push([gx, gy, METAL, -50]); continue; }   // bogies / wheels
+      const shell = ly < 2 || ly > 22 || lx < 1 || lx > CAR - 2;
+      const win = ly >= 7 && ly <= 14 && lx % 16 > 3 && lx % 16 < 14 && !(lx % 37 < 8);
+      const door = lx % 37 < 8 && ly >= 4 && ly <= 22;
+      if (shell) cells.push([gx, gy, METAL, ly === 19 || ly === 20 ? -30 : 18]);
+      else if (win) cells.push([gx, gy, GLASS, 10]);
+      else if (door && (lx % 37 === 0 || lx % 37 === 7 || ly === 4)) cells.push([gx, gy, METAL, -8]);
+      else if (ly === 19 || ly === 20) cells.push([gx, gy, METAL, -30]);           // coloured stripe band
+      else if (ly > 2 && ly < 7 || ly > 14) cells.push([gx, gy, METAL, 22]);         // body panels
+      else decos.push([gx, gy, 20, (lx % 16 === 4 && ly > 7) ? D_METAL : ly === 15 ? D_BLUE : 0, -20]); // interior: poles, seat backs
+    }
+  }
+  const b = makeBodyCells(cells, 0, 0, 0, 0, decos);
+  b.cd = 0; b.train = { vx: dir * 9.5, y: b.y, M0: b.M, half: L * CELL / 2, honked: false };
+  envSfx(dir > 0 ? 40 : WORLD_W - 40, rail * CELL, () => Sfx.horn(0.6));
+}
+function derailTrain(b, why) {
+  if (!b.train) return;
+  b.vx = b.train.vx; b.train = null; b.wreck = true; b.av = rand(-0.004, 0.004); b.vy -= 1;
+  addText(why, b.x, b.y - 80, '255,200,120');
+  for (let i = 0; i < 30; i++) addSpark(b.x + rand(-100, 100), b.y + 50, rand(-6, 6) + b.vx * 0.5, rand(-6, -1), rand(14, 26), '255,200,120');
+  envSfx(b.x, b.y, () => { Sfx.metal(1); Sfx.boom(0.5); });
+}
+function updateUnderground() {
+  if (!subway) return;
+  if (--trainT <= 0) { trainT = Math.floor(rand(1100, 2000)); if (!bodies.some(b => b.train)) { spawnTrain(trainDir); trainDir = -trainDir; } }
+  if (frame % 30 === 0) for (const c of crystals) { let n = 0; for (const i of c.idx) if (grid[i] === CRYSTAL) n++; c.left = n / c.n0; }
+  for (const p of gasPockets) {
+    if (p.fuse < 0 && frame % 6 === 0) { for (const i of p.rim) if (!grid[i]) { p.fuse = 14; envSfx(p.x, p.y, () => Sfx.whoosh(0.6)); break; } }
+    if (p.fuse > 0) { // hissing out of the crack for a moment, then it goes up
+      for (let k = 0; k < 3; k++) addDust(p.x + rand(-p.r, p.r), p.y + rand(-p.r, p.r) * 0.6, rand(-2, 2), rand(-3, -0.5), rand(10, 20), 30, '200,220,120');
+      if (--p.fuse === 0) gasBlast(p);
+    }
+  }
+  for (let k = gasPockets.length - 1; k >= 0; k--) if (gasPockets[k].fuse === 0) gasPockets.splice(k, 1);
+}
+function gasBlast(p) {
+  const R = p.r * 3.4;
+  carve(p.x, p.y, R, 3.4, { debris: 0.6, out: 9, frag: 0.5, settle: 0.6, scorch: true });
+  addFlash(p.x, p.y, R * 3.5, 16, '255,200,90'); impactFx(p.x, p.y, 1, R);
+  for (let i = 0; i < 70; i++) { const a = rand(0, 6.28), v = rand(3, 15); addAura(p.x, p.y, Math.cos(a) * v, Math.sin(a) * v - 2, rand(24, 46), Math.random() < 0.5 ? '255,180,60' : '255,90,30', rand(8, 18)); }
+  smokeBurst(p.x, p.y, 12, R * 0.7, 0, -3, 46);
+  shakeAt(16, p.x, p.y); camKick = Math.max(camKick, 0.08);
+  envSfx(p.x, p.y, () => { Sfx.boom(1); Sfx.rumble(0.8); });
+  for (const f of fighters) { const d = Math.hypot(f.x - p.x, f.y - 30 - p.y); if (d < R * 2 && !f.ko) envLaunch(f, Math.sign(f.x - p.x || 1) * 15 * (1 - d / (R * 2.2)), -12, 14); }
+  addText('GAS POCKET!', p.x, p.y - 60, '230,240,140');
+}
+// crystal glow and gas haze, drawn just over the terrain
+function drawUnderglow(z) {
+  if (!crystals.length && !gasPockets.length) return;
+  const hw = VW / 2 / z + 200, hh = VH / 2 / z + 200, t = frame / 60;
+  ctx.save(); ctx.globalCompositeOperation = 'lighter';
+  for (const c of crystals) {
+    if (c.left <= 0.02 || Math.abs(c.x - cam.x) > hw || Math.abs(c.y - cam.y) > hh) continue;
+    const R = 40 + Math.sqrt(c.n0) * 6, a = 0.32 * c.left * (0.8 + Math.sin(t * 1.3 + c.x) * 0.2);
+    const g = ctx.createRadialGradient(c.x, c.y, 2, c.x, c.y, R);
+    g.addColorStop(0, `rgba(${c.tint},${a})`); g.addColorStop(1, `rgba(${c.tint},0)`);
+    ctx.fillStyle = g; ctx.fillRect(c.x - R, c.y - R, R * 2, R * 2);
+  }
+  for (const p of gasPockets) {
+    if (Math.abs(p.x - cam.x) > hw || Math.abs(p.y - cam.y) > hh) continue;
+    const a = 0.22 + Math.sin(t * 2 + p.ph) * 0.06 + (p.fuse > 0 ? 0.3 : 0);
+    const g = ctx.createRadialGradient(p.x, p.y, 2, p.x, p.y, p.r * 1.5);
+    g.addColorStop(0, `rgba(190,230,90,${a})`); g.addColorStop(1, 'rgba(190,230,90,0)');
+    ctx.fillStyle = g; ctx.beginPath(); ctx.ellipse(p.x, p.y, p.r * 1.5, p.r * 1.05, 0, 0, 6.2832); ctx.fill();
+  }
+  ctx.restore();
+}
+function drawHeadlights(z) {
+  for (const b of bodies) {
+    if (!b.train) continue;
+    const d = Math.sign(b.train.vx), nx = b.x + d * b.train.half, ny = b.y + 10, L = 520;
+    if (Math.abs(nx - cam.x) > VW / z + L) continue;
+    ctx.save(); ctx.globalCompositeOperation = 'lighter';
+    const g = ctx.createLinearGradient(nx, ny, nx + d * L, ny);
+    g.addColorStop(0, 'rgba(255,240,190,0.38)'); g.addColorStop(1, 'rgba(255,240,190,0)');
+    ctx.fillStyle = g; ctx.beginPath(); ctx.moveTo(nx, ny - 14); ctx.lineTo(nx + d * L, ny - 70); ctx.lineTo(nx + d * L, ny + 40); ctx.lineTo(nx, ny + 6); ctx.closePath(); ctx.fill();
+    ctx.fillStyle = 'rgba(255,250,220,0.9)'; ctx.beginPath(); ctx.arc(nx, ny - 4, 5, 0, 6.2832); ctx.fill();
+    ctx.restore();
+  }
+}
+// side = +1: the city is on the lake's left bank (dock runs right, out over the water); -1: mirror image
+function buildLakeside(side) {
+  const L = lakeInfo, lvl = L.level, bank = side > 0 ? L.x0 : L.x1 - 1, out = side; // out: direction from the bank over the water
+  // --- the dock: plank deck a little above the water on posts driven into the lakebed
+  const deck = lvl - 4, len = 64, xs = [];
+  for (let k = -6; k < len; k++) xs.push(bank + out * k);
+  for (const x of xs) {
+    for (let y = deck - 1; y < deck + 1; y++) setRaw(x, y, WOOD);
+    for (let y = deck - 30; y < deck - 1; y++) if (grid[y * GW + x] && y < surf[x]) grid[y * GW + x] = 0; // nothing blocking the deck
+  }
+  for (let k = 0; k < len; k += 10) { const x = bank + out * k; for (let y = deck + 1; y < GH - 10 && !(grid[y * GW + x] && y > lvl + 2); y++) { setRaw(x, y, WOOD); setRaw(x + out, y, WOOD); } }
+  for (const k of [len - 1, len - 2]) for (let y = deck - 8; y < deck - 1; y++) setRaw(bank + out * k, y, WOOD); // end post
+  L.dock = { x0: Math.min(bank, bank + out * len), x1: Math.max(bank, bank + out * len), y: deck - 1, end: bank + out * (len - 6), out };
+  // --- a little wooden cabin on the bank, sitting on a levelled pad
+  const W = 44, H = 26, cx0 = side > 0 ? bank - 8 - W : bank + 8, cx1 = cx0 + W;
+  let floor = 0; for (let x = cx0; x < cx1; x++) floor = Math.max(floor, surf[x]);
+  floor = Math.min(floor, lvl - 2);
+  for (let x = cx0 - 3; x < cx1 + 3; x++) {
+    for (let y = floor - H - 30; y < floor; y++) if (y >= 0) { grid[y * GW + x] = 0; back[y * GW + x] = 0; prop[y * GW + x] = 0; }
+    for (let y = floor; y < Math.max(floor, surf[x]) + 8; y++) setRaw(x, y, y < floor + 2 ? GRASS : DIRT);
+    surf[x] = floor;
+  }
+  const top = floor - H;
+  for (let y = top; y < floor; y++) for (let x = cx0; x < cx1; x++) {
+    const wall = x < cx0 + 2 || x >= cx1 - 2 || y < top + 2;
+    const door = (side > 0 ? x >= cx1 - 2 : x < cx0 + 2) && y >= floor - 15;           // door faces the dock
+    const win = y >= top + 7 && y < top + 14 && ((x >= cx0 + 9 && x < cx0 + 18) || (x >= cx1 - 18 && x < cx1 - 9));
+    const i = y * GW + x;
+    if (wall && !door) { grid[i] = WOOD; shade[i] = (y % 3 === 0 ? -24 : 6) + (rand(-6, 6) | 0); }           // log walls
+    else if (win && y < top + 14 && (x === cx0 + 9 || x === cx1 - 10 || y === top + 7)) { grid[i] = WOOD; shade[i] = -30; }
+    else { back[i] = D_WOOD_L; dshade[i] = (y % 3 === 0 ? -14 : 0); if (win) { grid[i] = GLASS; shade[i] = 0; } }
+  }
+  for (let r = 0; r < W / 2 + 4; r++) for (let x = cx0 - 4 + r; x < cx1 + 4 - r; x++) { const y = top - 1 - Math.floor(r * 0.6), i = y * GW + x; grid[i] = WOOD; shade[i] = -36 + ((x + r) % 4 === 0 ? -10 : 0); } // pitched roof
+  for (let y = top - 18; y < top - 4; y++) for (let x = cx0 + 8; x < cx0 + 13; x++) setRaw(x, y, BRICK); // chimney
+  const P = (x, y, d) => { prop[y * GW + x] = d; };
+  const F = floor - 1;
+  for (let x = cx0 + 4; x < cx0 + 14; x++) { P(x, F - 3, D_RED); P(x, F - 2, D_RED); } for (let y = F - 4; y <= F; y++) P(cx0 + 4, y, D_WOOD_D); // bed
+  for (let x = cx0 + 19; x < cx0 + 27; x++) P(x, F - 5, D_WOOD_D); for (const x of [cx0 + 20, cx0 + 26]) for (let y = F - 4; y <= F; y++) P(x, y, D_WOOD_D); // table
+  P(cx0 + 23, F - 6, D_LAMP); P(cx0 + 22, F - 6, D_POT);
+  for (let x = cx1 - 12; x < cx1 - 5; x++) for (let y = F - 8; y <= F; y++) P(x, y, y === F - 8 ? D_METAL : D_APPL); // stove
+  for (let y = F - 14; y < F - 8; y++) P(cx1 - 9, y, D_METAL); // stove pipe
+  for (let x = cx0 + 15; x < cx0 + 18; x++) for (let y = F - 16; y < F - 11; y++) P(x, y, D_ART); // a painting of a fish, probably
+  L.cabin = { x0: cx0, x1: cx1, chim: (cx0 + 10.5) * CELL, chimY: (top - 18) * CELL };
 }
 function spawnBoat() {
   if (!lakeInfo) return;
@@ -1918,6 +2235,19 @@ function updateBodies() {
     if (b.M <= 0) { bodies.splice(k, 1); continue; }
     b.age++; if (b.cd > 0) b.cd--;
     buoyancy(b);
+    if (b.train) { // on the rails: constant speed, plowing rubble off the track ahead
+      const T = b.train;
+      b.vx = T.vx; b.vy = (T.y - b.y) * 0.3; b.av = 0; b.a *= 0.8;
+      const nose = b.x + Math.sign(T.vx) * (T.half + 2);
+      if (frame % 2 === 0 && nose > 0 && nose < WORLD_W) carveRect(Math.min(nose, nose + T.vx * 3), (subway.rail - 33) * CELL, Math.max(nose, nose + T.vx * 3), subway.rail * CELL - 1, 3.2, 0.6, T.vx * 1.6, -2);
+      if (!T.honked) for (const f of fighters) if (Math.sign(f.x - nose) === Math.sign(T.vx) && Math.abs(f.x - nose) < 900 && Math.abs(f.y - subway.rail * CELL) < 160) { T.honked = true; envSfx(nose, b.y, () => Sfx.horn(1)); }
+      if (nose > 8 && nose < WORLD_W - 8 && frame % 2 === 1) { // something the plow couldn't clear (a steel wreck on the line)
+        const ax = nose + Math.sign(T.vx) * 3;
+        for (const yy of [6, 14, 22]) if (solidPt(ax, (subway.rail - yy) * CELL)) { derailTrain(b, 'TRAIN WRECK!'); break; }
+      }
+      if (b.train && b.M < T.M0 * 0.8) derailTrain(b, 'DERAILED!');
+      else if ((T.vx > 0 && b.x - T.half > WORLD_W + 40) || (T.vx < 0 && b.x + T.half < -40)) { bodies.splice(k, 1); continue; } // on to the next station
+    } else
     if (b.fly) { // cruising: holds its altitude and speed until something wrecks it
       b.vx = b.fly.vx; b.vy = (b.fly.y + Math.sin(b.age * 0.015) * 8 - b.y) * 0.05; b.av = 0; b.a *= 0.9;
       if (b.M < b.fly.M0 * 0.88) crashAircraft(b, b.plane === 0 ? 'MAYDAY!' : null);
@@ -1938,12 +2268,13 @@ function updateBodies() {
     const sp = Math.hypot(b.vx, b.vy) + Math.abs(b.av) * b.rad;
     const n = clamp(Math.ceil(sp / 3), 1, 12);
     let contact = false;
-    const offWorld = b.plane != null && (b.x - b.rad < 0 || b.x + b.rad > WORLD_W); // entering/leaving the map: no walls out there
+    const offWorld = (b.plane != null || b.train) && (b.x - b.rad - 60 < 0 || b.x + b.rad + 60 > WORLD_W); // entering/leaving the map: no walls out there
     for (let s = 0; s < n; s++) {
       const ox = b.x, oy = b.y, oa = b.a;
       b.x += b.vx / n; b.y += b.vy / n; b.a += b.av / n;
-      const c = offWorld ? null : bodyContacts(b);
+      const c = offWorld || b.train ? null : bodyContacts(b);
       if (c && b.fly) crashAircraft(b, 'CRASH!'); // flew into a tower
+      if (c && b.train) derailTrain(b, 'TRAIN WRECK!'); // hit something it couldn't plow through
       if (c && b.crashing) { // the moment it hits the ground: a fireball
         b.crashing = false;
         const R = b.plane === 1 ? 40 : 80;
@@ -1961,7 +2292,7 @@ function updateBodies() {
     if (contact && Math.hypot(b.vx, b.vy) < 0.7 && Math.abs(b.av) < 0.006) b.rest++;
     else if (!contact) b.rest = 0;
     if (b.y > WORLD_H + 300) { bodies.splice(k, 1); continue; }
-    if (!b.isBoat && !b.inWater && !b.fly && !b.crashing && (b.rest > (b.frag ? 5 : 10) || b.age > (b.frag ? 400 : 900) && b.plane == null)) { settleBody(b); bodies.splice(k, 1); }
+    if (!b.isBoat && !b.inWater && !b.fly && !b.train && !b.crashing && (b.rest > (b.frag ? 5 : 10) || b.age > (b.frag ? 400 : 900) && b.plane == null)) { settleBody(b); bodies.splice(k, 1); }
   }
 }
 
@@ -1979,6 +2310,8 @@ MB[GLASS] = { frag: 0, core: 1, dust: 0, size: [0.6, 1] };
 MB[METAL] = { frag: 1.0, core: 0, dust: 0, size: [1, 1.5], seed: 24 };
 MB[WOOD] = { frag: 1.2, core: 0.1, dust: 0.2, size: [1, 1.3], group: 'plank' };
 MB[BEDROCK] = { frag: 0, core: 1, dust: 0, size: [1, 1] };
+MB[CRYSTAL] = { frag: 0, core: 1, dust: 0.3, size: [0.6, 1.2] };
+MB[BONE] = { frag: 1.2, core: 0.2, dust: 0.8, size: [1, 1.6], seed: 10 };
 let SETTLE = 0.5;
 let PUSH = null; // [ux, uy, speed] of whatever is smashing through, during a carve
 // Debris velocity for a cell at unit offset (nx, ny) from the impact. With a push (a body or fist driving
@@ -2011,7 +2344,7 @@ function carve(cx, cy, r, power, o = {}) {
   SETTLE = o.settle || 0.5;
   if (o.push) { const ds = Math.hypot(o.push[0], o.push[1]); PUSH = ds > 0.5 ? [o.push[0] / ds, o.push[1] / ds, ds] : null; }
   else PUSH = null;
-  let hard = 0, n = 0, glass = 0, metal = 0, wood = 0, rock = 0, deco = 0, stressed = 0, dented = 0;
+  let hard = 0, n = 0, glass = 0, metal = 0, wood = 0, rock = 0, deco = 0, stressed = 0, dented = 0, crystal = 0;
   const pieces = {}, bends = [];
   for (let y = gy0; y <= gy1; y++) for (let x = gx0; x <= gx1; x++) {
     const i = y * GW + x, m = grid[i];
@@ -2036,7 +2369,8 @@ function carve(cx, cy, r, power, o = {}) {
     if (d < 0.8 + Math.random() * 0.3 && m !== BEDROCK && ehp(i, m) <= power * (1.3 - d * 0.5)) {
       hard += MATS[m].hp; n++;
       const B = MB[m];
-      if (m === GLASS) glass++; else if (m === METAL) metal++; else if (m === WOOD) wood++;
+      if (m === GLASS || m === CRYSTAL) glass++; else if (m === METAL) metal++; else if (m === WOOD) wood++;
+      if (m === CRYSTAL) crystal++; else if (m === BONE && !fossilFound) { fossilFound = true; addText('T-REX FOSSIL!', cx, cy - 50, '235,220,180'); }
       else if (m === STONE || m === CONCRETE || m === BRICK) rock++;
       if (B.frag > 0 && d > B.core && Math.random() < fragP * B.frag) (pieces[m] || (pieces[m] = [])).push([x, y, m, shade[i]]);
       else if (Math.random() < Math.min(0.92, deb * 2.2) * (m === WOOD ? 1.3 : 1)) {
@@ -2067,6 +2401,7 @@ function carve(cx, cy, r, power, o = {}) {
     Sfx.metal(clamp((metal + dented) / 30, 0.2, 1));
   }
   if (wood > 4) Sfx.wood(clamp(wood / 40, 0.2, 1));
+  if (crystal) { for (let k = 0; k < Math.min(45, crystal * 3); k++) addSpark(cx + rand(-r, r) * 0.6, cy + rand(-r, r) * 0.6, rand(-7, 7) + dvx * 0.3, rand(-8, 3) + dvy * 0.3, rand(16, 34), Math.random() < 0.5 ? '210,180,255' : '140,220,255'); Sfx.glass(); }
   if (deco) { decoDirty = true; if (deco > 12) Sfx.tick(); }
   if (n || stressed || dented) terrainDirty = true;
   if (n) {
@@ -2468,6 +2803,10 @@ const Sfx = (() => {
     setVolume(v) { if (master) master.gain.value = 0.8 * v; },
     getK() { return K; }, setK(k) { K = k; },
     // a heavy chunk landing: a deep, soft thud (not a full explosion)
+    horn(p = 0.7) {
+      if (!ok('horn', 900)) return;
+      for (const f of [311, 370]) osc('square', f, f * 0.985, 1.1, 0.12 * p, { drive: 0.3, verb: 0.4 });
+    },
     splat(p = 0.5) {
       if (!ok('splat', 60)) return;
       nz(0.12 + 0.1 * p, 0.35 + 0.3 * p, 'bandpass', 900, 260, 1.4, { drive: 0.8 });
@@ -2496,6 +2835,13 @@ const Sfx = (() => {
       }
     },
     // explosions / craters / ground slams
+    surge(p = 1) {
+      if (!ok('surge', 200)) return;
+      osc('sawtooth', 160, 900, 0.22, 0.18 * p, { lp: 2400, drive: 0.8 });
+      nz(0.25, 0.35 * p, 'highpass', 800, 5000, 0.8, { verb: 0.3 });
+      osc('sine', 90, 28, 0.9, 0.9 * p, { drive: 1.5, sweep: 0.3, delay: 0.16 });
+      nz(0.6, 0.5 * p, 'lowpass', 900, 60, 0.7, { drive: 1, verb: 0.6, delay: 0.16 });
+    },
     boom(p) {
       if (!ok('boom', 55)) return;
       nz(0.04, 0.6, 'highpass', 1600, 800, 0.7);
@@ -2805,18 +3151,18 @@ const SKINS = [
 ];
 
 const POSES = {
-  idle: { lean: .18, a1: .95, a2: 2.55, b1: .45, b2: 2.85, lf1: .78, lf2: .02, lb1: -.5, lb2: -.72 }, // low fighting stance, lead fist up
+  idle: { lean: .14, a1: .95, a2: 2.55, b1: .45, b2: 2.85, lf1: .4, lf2: -.12, lb1: -.2, lb2: -.48 }, // light fighting stance, lead fist up
   cling: { lean: .3, a1: .9, a2: 2.4, b1: -.6, b2: -2.4, lf1: 1.3, lf2: -.9, lb1: .6, lb2: -1.5 },        // crouched on a wall, back hand planted
   clingSlide: { lean: .15, a1: 1.3, a2: 2.7, b1: -.7, b2: -2.6, lf1: .9, lf2: -.7, lb1: .3, lb2: -1.3 },
   heroLand: { lean: .85, a1: .05, a2: -.05, b1: -1.5, b2: -1.1, lf1: 1.55, lf2: -.2, lb1: .25, lb2: -1.45 }, // fist in the ground
   rise: { lean: .2, a1: 2.3, a2: 2.9, b1: -.9, b2: -.3, lf1: 1.5, lf2: -.4, lb1: .5, lb2: -1.2 },        // tucked, driving upward
-  apex: { lean: .1, a1: 1.7, a2: 2.0, b1: -1.6, b2: -1.3, lf1: .9, lf2: .2, lb1: -.5, lb2: -.9 },        // spread out at the top
+  apex: { lean: .1, a1: 1.7, a2: 2.0, b1: -1.6, b2: -1.3, lf1: .6, lf2: -.2, lb1: -.15, lb2: -.75 },        // spread out at the top
   boostRun: { lean: .75, a1: -1.3, a2: -1.0, b1: -1.5, b2: -1.2, lf1: 0, lf2: 0, lb1: 0, lb2: 0 },     // arms swept back
   crouch: { lean: .35, a1: .8, a2: 2.4, b1: .5, b2: 2.2, lf1: 1.25, lf2: -.35, lb1: .35, lb2: -1.0 },
   land: { lean: .3, a1: .9, a2: 2.0, b1: -.3, b2: .6, lf1: 1.1, lf2: -.4, lb1: .2, lb2: -1.0 },
   block: { lean: -.05, a1: 1.0, a2: 2.9, b1: 1.2, b2: 2.95, lf1: .4, lf2: -.05, lb1: -.35, lb2: -.2 },
   jump: { lean: .1, a1: 1.1, a2: 2.4, b1: -.5, b2: .4, lf1: 1.2, lf2: -.1, lb1: .2, lb2: -.9 },
-  fall: { lean: .05, a1: 1.6, a2: 2.2, b1: -1.2, b2: -.6, lf1: .5, lf2: .1, lb1: -.3, lb2: -.5 },
+  fall: { lean: .05, a1: 1.6, a2: 2.2, b1: -1.2, b2: -.6, lf1: .3, lf2: -.05, lb1: -.08, lb2: -.4 },
   slide: { lean: -.1, a1: 1.9, a2: 2.6, b1: 1.2, b2: 1.6, lf1: 1.0, lf2: .3, lb1: .4, lb2: -.4 },
   jab: { lean: .32, a1: 1.6, a2: 1.6, b1: .4, b2: 2.9, lf1: .95, lf2: .12, lb1: -.62, lb2: -.9 },
   jab2: { lean: .4, a1: .7, a2: 2.7, b1: 1.6, b2: 1.6, lf1: 1.0, lf2: .15, lb1: -.75, lb2: -1.05 },
@@ -3496,7 +3842,7 @@ function attackState(f, o) {
     }
   }
   if (f.onGround) f.vx *= a.mom > WALK ? 0.93 : 0.82; // running attacks keep sliding forward
-  else if (T < d.st + d.ac + 4) f.vy = Math.min(f.vy * 0.8, f.vy + 0.3); // attacking in the air hangs you there: air fights last
+  else if (T < d.st + d.ac + 4 && f.vy < 9) f.vy = Math.min(f.vy * 0.8, f.vy + 0.3); // attacking in the air hangs you there: air fights last
   if (f.abuf > 0) {
     const dir = resolveDir(f, f.adir);
     if (d.next && (dir === 'L' || dir === 'R') && T >= d.st + d.cancel) { f.abuf = 0; f.facing = dir === 'L' ? -1 : 1; startAttack(f, d.next, 0, f.adir); return; }
@@ -3805,6 +4151,14 @@ function bchargeState(f, o) {
     addAura(bx + Math.cos(a) * r, by + Math.sin(a) * r, -Math.cos(a) * (3 + 3 * f.charge), -Math.sin(a) * (3 + 3 * f.charge), 12, f.skin.aura, 2 + 3 * f.charge);
   }
   if (f.charge > 0.5 && f.onGround && f.t % 3 === 0) { const c0 = f.charge; chargeFx(f); f.charge = c0; } // rocks lift off the ground
+  // the power building up is too much for the surroundings: the ground gives under your feet,
+  // and the swelling ball cracks, chips and shatters whatever is close to it
+  if (f.charge > 0.3) {
+    const c = f.charge;
+    if (f.onGround && f.t % 6 === 0) { carve(f.x, f.y + 3, 5 + 8 * c, 0.6 + 0.7 * c, { debris: 0.6, out: 1.5, frag: 0, cracks: false, push: [0, -3] }); crackBurst(f.x, f.y + 4, 6, 1 + c); }
+    if (f.t % 8 === 0) { carve(bx, by, 14 + 34 * c, 0.35 + 0.9 * c, { debris: 0.5, out: 3 + 4 * c, frag: 0.3, cracks: false, scorch: false }); shatterGlass(bx, by, 40 + 90 * c); }
+    if (f.t % 10 === 0) shakeAt(1 + 4 * c, bx, by);
+  }
   if (chargeCancel(f)) return;
   // "full" = as much as your energy allows
   f.bfull = maxC > 0.05 && f.charge >= maxC - 1e-6;
@@ -3858,9 +4212,13 @@ function fireBlast(f) {
   }
   projs.push(p);
   f.vx -= ux * (2 + 12 * c); f.vy -= uy * (1 + 6 * c); // recoil
-  addFlash(p.x, p.y, 50 + 160 * c, 10, f.skin.aura);
+  addFlash(p.x, p.y, 70 + 240 * c, 12, f.skin.aura);
   addRing(p.x, p.y, R, R * 3 + 30, 12, '255,255,255', 2 + 4 * c);
-  addShake(2 + 10 * c);
+  addRing(p.x, p.y, R * 0.5, R * 5 + 80 * c, 18, f.skin.aura, 3 + 5 * c);
+  addRing(f.x, f.y - 4, 10, 60 + 160 * c, 16, '255,255,255', 2 + 3 * c); // recoil shockwave at your feet
+  for (let i = 0; i < 10 + 30 * c; i++) { const a = Math.atan2(uy, ux) + rand(-0.5, 0.5), v = rand(6, 16 + 14 * c); addAura(p.x, p.y, Math.cos(a) * v, Math.sin(a) * v, rand(10, 20), i % 3 ? f.skin.aura : '255,255,255', 3 + 4 * c); }
+  addShake(4 + 14 * c); camKick = Math.max(camKick, 0.03 + 0.09 * c);
+  if (c > 0.55) { flashA = Math.max(flashA, 0.12 + 0.2 * c); hitstop = Math.max(hitstop, Math.round(3 * SET.hitstop + 3 * c)); Sfx.boom(0.25 + 0.4 * c); }
   if (c > 0.5 && f.onGround) dashKickoff(f, ux, uy, c * 0.6); // the ground behind you gets blown out by the recoil
   Sfx.blast(c);
   startAttack(f, 'blastRec');
@@ -4378,7 +4736,7 @@ function launchedState(f) {
     if (other(f).state === 'pursue' && !f.onGround) return;
     f.beingChased = false; // the chase ended some other way
   }
-  if (!f.ko && f.t >= (f.tumble || 20) && sp < 24 && !f.onGround &&
+  if (!f.ko && f.t >= (f.tumble || 20) && sp < 24 && f.vy < 9 && !f.onGround &&
       (f.buf.jump > 0 || f.buf.dash > 0 || f.buf.dodge > 0 || f.buf.blast > 0 || f.abuf > 0 || pressed(f, 'block'))) { airRecover(f); return; }
   if (f.onGround) f.vx *= 0.9;
   if (f.t > 8 && sp < 6) {
@@ -4488,7 +4846,8 @@ function applyHit(a, o, h, hx, hy) {
   o.shakeT = h.hs;
   hitFx(hx, hy, killed ? 1 : p, Math.sign(h.kbx) || a.facing, a.skin.aura);
   // a really powerful hit always gets about a second of slow motion
-  if (!killed && (p > 0.6 || dm > 140) && game.roundState === 'fight')
+  const spike = h.kby > 4 && h.kby > Math.abs(h.kbx) * 0.6;
+  if (!killed && !spike && (p > 0.6 || dm > 140) && game.roundState === 'fight')
     slowmo = Math.max(slowmo, Math.round(30 + 40 * clamp((p - 0.6) / 0.4, 0, 1) + 70 * powr));
 }
 
@@ -4744,7 +5103,7 @@ function separateFighters() {
 }
 
 // ---------------------------------------------------------------- effects
-let shake = 0, flashA = 0, impactT = 0, hitstop = 0, slowmo = 0, camKick = 0;
+let shake = 0, flashA = 0, impactT = 0, hitstop = 0, slowmo = 0, camKick = 0, superFx = null;
 const addShake = v => { shake = Math.max(shake, v); };
 // environmental shake: full strength near a fighter, fading to a faint rumble far away
 let envLoad = 0;
@@ -4953,7 +5312,9 @@ function updateHazards() {
           Sfx.rock(1); Sfx.rumble(0.8);
         }
         addRing(H.x, H.y, 10, 160, 16, st === 'fire' ? '255,170,80' : st === 'bolt' ? '200,230,255' : '200,180,150', 5);
+        addRing(H.x, H.y, 20, 320, 26, '255,255,255', 3);
         addShake(12); hitstop = Math.max(hitstop, hsAmount(6));
+        impactT = Math.max(impactT, 2); camKick = Math.max(camKick, 0.12); shakeAt(18, H.x, H.y);
       } else if (st === 'fire' && H.t < H.delay + 30 && H.t % 2 === 0) { // the column keeps belching fire
         for (let k = 0; k < 6; k++) addAura(H.x + rand(-18, 18), H.y - rand(0, 20), rand(-2, 2), -rand(8, 18), rand(20, 36), Math.random() < 0.5 ? '255,170,50' : '255,80,20', rand(6, 14));
       }
@@ -5019,6 +5380,7 @@ function updateHazards() {
         addRing(H.x, H.y, 10, 180, 18, '160,210,255', 5); addFlash(H.x, H.y - 60, 180, 12, '120,190,255');
         shatterGlass(H.x, H.y - 200, 260);
         addShake(12); hitstop = Math.max(hitstop, hsAmount(6)); Sfx.boom(0.7); Sfx.splash(1);
+        impactT = Math.max(impactT, 2); camKick = Math.max(camKick, 0.1);
       } else if (H.t < H.delay + 40) { for (let k = 0; k < 10; k++) spawnDrop(H.x + rand(-18, 18), H.y - rand(0, 10), rand(-2.5, 2.5), -rand(14, 30)); if (H.t % 8 === 0) Sfx.splash(0.6); }
     } else if (H.type === 'wave') { // a towering wall of water crashing across the map
       H.x += H.dir * 13;
@@ -5239,7 +5601,12 @@ function useSpecial(f, k) {
   if (!sp || f.scd[k] > 0) return;
   f.scd[k] = sp.cd;
   f.sprint = false; f.flip = null;
-  addText(sp.name, f.x, f.y - 100, f.skin.aura);
+  superFx = { f, t: 0, name: sp.name, col: f.skin.aura };
+  hitstop = Math.max(hitstop, Math.round(9 * Math.max(0.4, SET.hitstop)));
+  camKick = Math.max(camKick, 0.14);
+  addRing(f.x, f.y - 30, 12, 200, 20, f.skin.aura, 6); addRing(f.x, f.y - 30, 6, 120, 14, '255,255,255', 4);
+  for (let i = 0; i < 24; i++) { const a = i / 24 * 6.28; addAura(f.x + Math.cos(a) * 20, f.y - 30 + Math.sin(a) * 20, Math.cos(a) * 9, Math.sin(a) * 9, 18, f.skin.aura, 5); }
+  Sfx.surge(1);
   sp.fn(f, other(f));
 }
 const canSpecial = f => f.state === 'free' || f.state === 'dash' || f.state === 'wallrun' || f.state === 'wallcling' || (f.state === 'attack' && f.atk && f.atk.hit);
@@ -5398,6 +5765,15 @@ const ELEM_BLAST = {
 };
 function explode(p) {
   const E = ELEM_BLAST[p.elem] || ELEM_BLAST.null, c = p.c, R = (30 + 140 * c) * E.rad * (p.rMul || 1);
+  { // extra punch on top of the blast itself
+    const col = p.elem === 'fire' ? '255,130,40' : p.elem === 'water' ? '90,170,255' : p.col || '255,255,255';
+    addRing(p.x, p.y, R * 0.3, R * 2.4, 24, '255,255,255', 4 + 6 * c); addRing(p.x, p.y, R * 0.2, R * 3.2, 32, col, 3 + 4 * c);
+    for (let i = 0; i < 16 + 40 * c; i++) { const a = rand(0, 6.28), v = rand(4, 10 + 18 * c); addAura(p.x, p.y, Math.cos(a) * v, Math.sin(a) * v, rand(14, 28), i % 2 ? col : '255,255,255', 3 + 5 * c); }
+    camKick = Math.max(camKick, 0.04 + 0.1 * c); shakeAt(8 + 22 * c, p.x, p.y);
+    if (c > 0.75) { impactT = Math.max(impactT, 2); flashA = Math.max(flashA, 0.35); }
+    else if (c > 0.45) flashA = Math.max(flashA, 0.18 + 0.2 * c);
+    if (c > 0.5) envSfx(p.x, p.y, () => Sfx.surge(0.5 + 0.5 * c));
+  }
   for (const b of bodies.slice()) {
     if (b.M <= 0 || Math.hypot(b.x - p.x, b.y - p.y) > R + b.rad) continue;
     if ((b.isBoat || b.boatPiece) && c > 0.3 && b.M > 120) breakBoat(b, p.x, p.y, 6 + 10 * c);
@@ -5405,6 +5781,7 @@ function explode(p) {
     crumbleBody(b, p.x, p.y, R * 0.7, p.vx * 0.2, -3);
     const d = Math.hypot(b.x - p.x, b.y - p.y) || 1, k = (6 + 10 * c) / Math.sqrt(Math.max(1, b.M / 150));
     b.vx += (b.x - p.x) / d * k; b.vy += (b.y - p.y) / d * k - 1; b.av += rand(-0.03, 0.03); b.rest = 0;
+    if (b.train && c > 0.3) derailTrain(b, 'DERAILED!');
     if (b.plane != null || b.wreck) { if (b.M > 500 && c > 0.25) breakAircraft(b, p.x, p.y, 6 + 10 * c, 'SHOT DOWN!'); else if (b.fly) crashAircraft(b, 'SHOT DOWN!'); }
   }
   carve(p.x, p.y, R, (2.4 + 2.6 * c) * E.pow, { debris: 0.35, out: (5 + 10 * c) * (p.elem === 'water' ? 1.6 : 1), vx: p.vx * 0.2, vy: p.vy * 0.2, frag: 0.5, settle: 0.7, scorch: p.elem !== 'water', steam: p.elem === 'fire' });
@@ -5710,12 +6087,13 @@ function updateRound() {
     const Lf = fighters.find(f => f.ko), W = other(Lf);
     if (!game.victoryShown && ((Lf.state === 'down' && game.koT > 70) || game.koT > 420)) {
       game.victoryShown = true; game.victoryT = 0;
+      if (game.mode === 'play') commitRound(W);
       if (W.state === 'free' && W.onGround) { W.state = 'victory'; W.t = 0; }
     }
     if (game.victoryShown && ++game.victoryT > 150 && !game.awaitNext) {
       if (game.mode !== 'play') { newRound(); return; }
       game.wins[W.idx]++;
-      if (game.wins[W.idx] >= 2) { game.roundState = 'over'; game.overWinner = W.idx; }
+      if (game.wins[W.idx] >= 2) { game.roundState = 'over'; game.overWinner = W.idx; if (!isAI(W)) { records.total.matchesWon = (records.total.matchesWon || 0) + 1; saveRecords(); } }
       else { game.awaitNext = true; game.waitT = 0; }
     }
     if (game.awaitNext && ++game.waitT > 40 && fighters.some(f => !isAI(f) && f.inp.jump && !(f.prev && f.prev.jump))) nextRound();
@@ -5726,6 +6104,7 @@ function onKey(code) {
   if (settingsOpen) { if (code === 'Escape') closeSettings(); return; }
   if (game.mode === 'title') {
     if (helpOpen) { if (code === 'Escape' || code === 'KeyH') helpOpen = false; return; }
+    if (recordsOpen) { if (code === 'Escape') recordsOpen = false; return; }
     if (code === 'KeyH') helpOpen = true;
     else if (code === 'Digit1' || code === 'Enter') openSelect(true);
     else if (code === 'Digit2') openSelect(false);
@@ -5761,9 +6140,11 @@ function tick() {
     best(roundStats.speed, Math.hypot(f.vx, f.vy), f.idx);
   }
   for (const f of fighters) { f.prev = f.inp; f.inp = getInput(f.idx); }
+  if (slowmo > 0 && fighters.some(f => f.state === 'launched' && f.vy > 12 && f.vy > Math.abs(f.vx) * 0.5)) slowmo = 0;
   latch.clear();
   updateLakeLife();
   updateCivs();
+  updateUnderground();
   for (const f of fighters) boostFx(f);
   for (const f of fighters) updateFighter(f, other(f));
   beamClash();
@@ -5826,9 +6207,10 @@ function updateCamera() {
     if (camFocus.rel < 0 && (v.onGround || v.state !== 'launched')) camFocus.rel = camFocus.t;
     if ((camFocus.rel >= 0 && camFocus.t - camFocus.rel > 45) || camFocus.t > 200 || !fighters.includes(v)) camFocus = null;
     else {
-      const z = clamp(Math.min(VW / 760, VH / 560), zoomMin(), 1.2);
-      cam.z += (z - cam.z) * 0.12;
-      cam.x += (v.x - cam.x) * 0.3; cam.y += (v.y - 40 - cam.y) * 0.3;
+      const o = fighters.find(q => q !== v) || v;
+      const z = clamp(Math.min(VW / 760, VH / 560, VW / (Math.abs(v.x - o.x) + 520), VH / (Math.abs(v.y - o.y) + 420)), Math.min(zoomMin(), 0.16), 1.2);
+      cam.z += (z - cam.z) * 0.15;
+      cam.x += ((v.x + o.x) / 2 - cam.x) * 0.3; cam.y += ((v.y + o.y) / 2 - 40 - cam.y) * 0.3;
       const hw = VW / 2 / cam.z, hh = VH / 2 / cam.z;
       cam.x = clamp(cam.x, hw, Math.max(hw, WORLD_W - hw)); cam.y = Math.min(cam.y, WORLD_H - hh);
       return;
@@ -5950,8 +6332,8 @@ function updatePose(f) {
         target = {
           lean: f.blocking ? -0.05 : back ? -0.08 : 0.12 + Math.abs(f.vx) * 0.04,
           a1: -s * 0.9 * amp + 0.3, a2: -s * 0.9 * amp + 1.9, b1: s * 0.9 * amp + 0.3, b2: s * 0.9 * amp + 1.9,
-          lf1: s * 0.8 * amp, lf2: s * 0.8 * amp - 0.3 - 0.9 * Math.max(0, Math.cos(p)),
-          lb1: -s * 0.8 * amp, lb2: -s * 0.8 * amp - 0.3 - 0.9 * Math.max(0, -Math.cos(p))
+          lf1: s * 0.68 * amp, lf2: s * 0.68 * amp - 0.3 - 0.9 * Math.max(0, Math.cos(p)),
+          lb1: -s * 0.68 * amp, lb2: -s * 0.68 * amp - 0.3 - 0.9 * Math.max(0, -Math.cos(p))
         };
         spd = 0.5;
       } else {
@@ -6154,7 +6536,7 @@ function drawFighter(f) {
   if (f.inv > 0 && (f.inv >> 2) % 2) ctx.globalAlpha = 0.45;
   drawBand(f);
   { const a0 = ctx.globalAlpha;
-    ctx.globalAlpha = a0 * 0.9; WIDEN = 8; drawJoints(f.joints, f.skin, f.facing, `rgb(${f.skin.aura})`, false);
+    ctx.globalAlpha = a0 * 0.9; WIDEN = 8; drawJoints(f.joints, f.skin, f.facing, `rgb(${teamOf(f)})`, false);
     ctx.globalAlpha = a0; WIDEN = 4; drawJoints(f.joints, f.skin, f.facing, '#0a0910', false);
     WIDEN = 0; }
   drawJoints(f.joints, f.skin, f.facing, f.flashT > 0 ? '#ffffff' : null, f.state === 'charge' || f.state === 'bcharge' || f.state === 'victory');
@@ -6198,7 +6580,7 @@ function drawTrail(f) {
   drawRibbon(f);
   for (const tr of f.trail) {
     ctx.globalAlpha = (tr.life / 10) * 0.35;
-    drawJoints(tr.j, f.skin, tr.facing, `rgb(${f.skin.aura})`, false);
+    drawJoints(tr.j, f.skin, tr.facing, `rgb(${teamOf(f)})`, false);
   }
   ctx.globalAlpha = 1;
 }
@@ -6407,6 +6789,10 @@ function drawEnergyBall(x, y, r, c, col, maxed) {
 }
 // Little colored arrows above each fighter, drawn over everything (smoke included) so you never lose them.
 // Off-screen fighters get an arrow pinned to the screen edge pointing their way.
+// YOU / P1 is always blue, CPU / P2 is always red, whatever characters were picked
+const TEAM = ['70,165,255', '255,72,64'];
+const teamOf = f => TEAM[f.idx] || '255,255,255';
+const tagOf = f => game.vsCPU ? (f.idx === 0 ? 'YOU' : 'CPU') : (f.idx === 0 ? 'P1' : 'P2');
 function drawPlayerMarkers(z) {
   if (game.mode !== 'play' || fighters.length < 2) return;
   for (const f of fighters) if (f.state === 'launched' && !f.ko && f.t < (f.tumble || 20) && f.t > 4) {
@@ -6432,10 +6818,12 @@ function drawPlayerMarkers(z) {
     const bob = off ? 0 : Math.sin(performance.now() / 180 + f.idx) * 2;
     ctx.save(); ctx.translate(sx, sy + bob); ctx.rotate(ang - Math.PI / 2);
     ctx.beginPath(); ctx.moveTo(0, 11); ctx.lineTo(-9, -5); ctx.lineTo(9, -5); ctx.closePath();
-    ctx.fillStyle = `rgb(${f.skin.aura})`; ctx.fill();
+    ctx.fillStyle = `rgb(${teamOf(f)})`; ctx.fill();
     ctx.lineWidth = 2; ctx.strokeStyle = 'rgba(0,0,0,0.85)'; ctx.stroke();
     ctx.restore();
-    if (!off) txt(game.vsCPU ? (f.idx === 0 ? 'YOU' : 'CPU') : (f.idx === 0 ? 'P1' : 'P2'), sx, sy + bob - 17, 13, `rgb(${f.skin.aura})`);
+    const flying = f.state === 'launched' || f.state === 'hitstun' && !f.onGround;
+    if (!off) txt(tagOf(f), sx, sy + bob - (flying ? 22 : 17), flying ? 22 : 13, `rgb(${teamOf(f)})`);
+    else txt(tagOf(f), sx - Math.cos(ang) * 22, sy - Math.sin(ang) * 22, 12, `rgb(${teamOf(f)})`);
     if (!off && z < 0.55) { // pulled way back: a ring so a tiny fighter is still easy to spot
       const bx = (f.x - cam.x) * z + VW / 2, by = (f.y - 30 - cam.y) * z + VH / 2, R = Math.max(12, 34 * z) + Math.sin(performance.now() / 200 + f.idx) * 2;
       ctx.save(); ctx.strokeStyle = `rgba(${f.skin.aura},0.85)`; ctx.lineWidth = 2.5; ctx.beginPath(); ctx.arc(bx, by, R, 0, 6.2832); ctx.stroke();
@@ -6446,7 +6834,129 @@ function drawPlayerMarkers(z) {
   }
 }
 // projectiles by kind (additive pass): energy balls, cyclones, wind blades
+function drawSuperFx(z, sx, sy) {
+  const S = superFx; if (!S) return;
+  S.t++;
+  const T = 46, t = S.t, k = t < 6 ? t / 6 : Math.max(0, 1 - (t - 26) / 20);
+  if (t > T || !fighters.includes(S.f)) { superFx = null; return; }
+  // dim everything, then redraw the caster blazing on top
+  ctx.fillStyle = `rgba(4,2,10,${0.5 * k})`; ctx.fillRect(0, 0, VW, VH);
+  ctx.save(); ctx.setTransform(z, 0, 0, z, VW / 2 - cam.x * z + sx, VH / 2 - cam.y * z + sy);
+  ctx.shadowColor = `rgb(${S.col})`; ctx.shadowBlur = 30 * k; drawFighter(S.f); drawFighter(S.f);
+  ctx.restore();
+  // speed lines streaming toward the caster
+  const cx = (S.f.x - cam.x) * z + VW / 2, cy = (S.f.y - 30 - cam.y) * z + VH / 2;
+  ctx.save(); ctx.strokeStyle = `rgba(${S.col},${0.45 * k})`; ctx.lineWidth = 2;
+  for (let i = 0; i < 26; i++) { const a = i * 2.4 + t * 0.02, r0 = 120 + ((i * 53 + t * 18) % 260), r1 = r0 + 90; ctx.beginPath(); ctx.moveTo(cx + Math.cos(a) * r0, cy + Math.sin(a) * r0); ctx.lineTo(cx + Math.cos(a) * r1, cy + Math.sin(a) * r1); ctx.stroke(); }
+  ctx.restore();
+  // the name card: a slanted band that slams in from the side
+  const slide = t < 8 ? (1 - t / 8) ** 3 : 0, by = VH * 0.28, bh = 74, dir = S.f.idx ? 1 : -1;
+  ctx.save(); ctx.globalAlpha = Math.min(1, k * 1.4);
+  ctx.translate(VW / 2 + slide * VW * dir, by); ctx.transform(1, 0, -0.25, 1, 0, 0);
+  ctx.fillStyle = `rgba(${S.col},0.85)`; ctx.fillRect(-VW * 0.42, -bh / 2, VW * 0.84, bh);
+  ctx.fillStyle = 'rgba(0,0,0,0.55)'; ctx.fillRect(-VW * 0.42, bh / 2 - 8, VW * 0.84, 8);
+  ctx.fillStyle = 'rgba(255,255,255,0.9)'; ctx.fillRect(-VW * 0.42, -bh / 2, VW * 0.84, 4);
+  ctx.restore();
+  ctx.save(); ctx.globalAlpha = Math.min(1, k * 1.4);
+  txt(S.name, VW / 2 + slide * VW * dir * 1.2, by, Math.min(64, VW / 16), '#fff');
+  ctx.restore();
+}
+// a glowing comet tail, a soft halo, and crackling arcs on charged shots
+function drawHazardsFx(z) {
+  if (!hazards.length) return;
+  const T = frame;
+  for (const H of hazards) {
+    if (Math.abs(H.x - cam.x) > VW / z + 400) continue;
+    ctx.save();
+    if (H.type === 'launcher' || H.type === 'geyser') {
+      const st = H.type === 'geyser' ? 'water' : H.style;
+      const col = st === 'fire' ? '255,120,30' : st === 'bolt' ? '170,210,255' : st === 'water' ? '90,170,255' : '210,180,130';
+      if (H.t < H.delay) { // telegraph: a pulsing danger ring and a faint column of what's coming
+        const k = H.t / H.delay, pr = 30 + 40 * k + Math.sin(T * 0.6) * 4;
+        ctx.globalCompositeOperation = 'lighter';
+        ctx.strokeStyle = `rgba(${col},${0.4 + 0.5 * k})`; ctx.lineWidth = 3 + 3 * k;
+        ctx.beginPath(); ctx.ellipse(H.x, H.y, pr, pr * 0.28, 0, 0, 6.2832); ctx.stroke();
+        const g = ctx.createLinearGradient(0, H.y, 0, H.y - 500);
+        g.addColorStop(0, `rgba(${col},${0.22 * k})`); g.addColorStop(1, `rgba(${col},0)`);
+        ctx.fillStyle = g; ctx.fillRect(H.x - 30 - 20 * k, H.y - 500, 60 + 40 * k, 500);
+      } else {
+        const age = H.t - H.delay, life = st === 'water' ? 44 : st === 'fire' ? 34 : 18;
+        if (age < life && st !== 'pillar') {
+          const k = 1 - age / life, h = st === 'bolt' ? 1500 : st === 'water' ? 640 : 460;
+          ctx.globalCompositeOperation = 'lighter';
+          for (let layer = 0; layer < 3; layer++) { // outer glow, body, white-hot core
+            const w = (st === 'bolt' ? [70, 34, 12] : st === 'water' ? [80, 50, 18] : [90, 56, 22])[layer] * (0.6 + 0.4 * k);
+            const a = [0.25, 0.45, 0.8][layer] * k, c = layer === 2 ? '255,250,235' : col;
+            const g = ctx.createLinearGradient(0, H.y, 0, H.y - h);
+            g.addColorStop(0, `rgba(${c},${a})`); g.addColorStop(0.7, `rgba(${c},${a * 0.6})`); g.addColorStop(1, `rgba(${c},0)`);
+            ctx.fillStyle = g;
+            ctx.beginPath(); // a wobbling column, wider at the base
+            const seg = 14;
+            for (let i = 0; i <= seg; i++) { const y = H.y - h * i / seg, wob = Math.sin(T * 0.5 + i * 1.3 + layer) * (st === 'bolt' ? 3 : 7) * k; ctx.lineTo(H.x - w * (1 - i / seg * 0.45) + wob, y); }
+            for (let i = seg; i >= 0; i--) { const y = H.y - h * i / seg, wob = Math.sin(T * 0.5 + i * 1.3 + layer + 2) * (st === 'bolt' ? 3 : 7) * k; ctx.lineTo(H.x + w * (1 - i / seg * 0.45) + wob, y); }
+            ctx.closePath(); ctx.fill();
+          }
+          const gg = ctx.createRadialGradient(H.x, H.y, 4, H.x, H.y, 220); // glow pooled on the ground
+          gg.addColorStop(0, `rgba(${col},${0.5 * k})`); gg.addColorStop(1, `rgba(${col},0)`);
+          ctx.fillStyle = gg; ctx.beginPath(); ctx.ellipse(H.x, H.y, 220, 60, 0, 0, 6.2832); ctx.fill();
+        }
+      }
+    } else if (H.type === 'updraft') { // spiralling bands of wind
+      const k = Math.min(1, H.t / 10, (H.dur - H.t) / 20), top = H.y - 1100;
+      ctx.globalCompositeOperation = 'lighter'; ctx.lineWidth = 3;
+      for (let band = 0; band < 7; band++) {
+        ctx.strokeStyle = `rgba(220,245,255,${0.28 * k})`; ctx.beginPath();
+        for (let y = H.y; y > top; y -= 20) { const p = (H.y - y) / 1100, a = T * 0.25 + band * 0.9 + y * 0.02, r = H.r * (0.5 + p); ctx.lineTo(H.x + Math.cos(a) * r, y - Math.sin(a) * 6); }
+        ctx.stroke();
+      }
+    } else if (H.type === 'wave') { // the wall of water itself, curling forward with a foam crest
+      const hgt = 220 * Math.min(1, H.t / 10) * Math.min(1, (H.dur - H.t) / 15 + 0.3), d = H.dir, back = 260;
+      const g = ctx.createLinearGradient(H.x - d * back, 0, H.x + d * 20, 0);
+      g.addColorStop(0, 'rgba(40,110,200,0)'); g.addColorStop(0.6, 'rgba(50,130,220,0.55)'); g.addColorStop(1, 'rgba(120,200,255,0.8)');
+      ctx.fillStyle = g; ctx.beginPath();
+      ctx.moveTo(H.x - d * back, H.y);
+      ctx.quadraticCurveTo(H.x - d * back * 0.5, H.y - hgt * 0.5, H.x - d * 30, H.y - hgt);
+      ctx.quadraticCurveTo(H.x + d * 40, H.y - hgt * 1.05, H.x + d * 30, H.y - hgt * 0.7); // the curl
+      ctx.quadraticCurveTo(H.x + d * 10, H.y - hgt * 0.55, H.x + d * 24, H.y);
+      ctx.closePath(); ctx.fill();
+      ctx.strokeStyle = 'rgba(240,250,255,0.9)'; ctx.lineWidth = 6; ctx.beginPath();
+      ctx.moveTo(H.x - d * back * 0.6, H.y - hgt * 0.62); ctx.quadraticCurveTo(H.x - d * 30, H.y - hgt * 1.02, H.x + d * 30, H.y - hgt * 0.7); ctx.stroke();
+    } else if (H.type === 'tornado') { // a rotating funnel of dust and wind
+      const k = Math.min(1, H.t / 15, (H.dur - H.t) / 30), top = H.y - H.h;
+      for (let i = 0; i < 22; i++) {
+        const p = i / 21, y = H.y - p * H.h, r = H.r * (0.45 + 0.9 * p), a0 = T * (0.35 - p * 0.15) + i * 0.7, wob = Math.sin(T * 0.08 + p * 4) * 18 * p;
+        ctx.strokeStyle = `rgba(${i % 3 ? '200,196,186' : '240,240,235'},${(0.35 + 0.3 * (1 - p)) * k})`; ctx.lineWidth = 6 + 10 * p;
+        ctx.beginPath(); ctx.ellipse(H.x + wob, y, r, r * 0.22, 0, a0, a0 + 3.6); ctx.stroke();
+      }
+      const g = ctx.createLinearGradient(0, H.y, 0, top); g.addColorStop(0, `rgba(150,140,125,${0.35 * k})`); g.addColorStop(1, 'rgba(150,140,125,0)');
+      ctx.fillStyle = g; ctx.beginPath(); ctx.moveTo(H.x - H.r * 0.45, H.y); ctx.lineTo(H.x - H.r * 1.35, top); ctx.lineTo(H.x + H.r * 1.35, top); ctx.lineTo(H.x + H.r * 0.45, H.y); ctx.closePath(); ctx.fill();
+    }
+    ctx.restore();
+  }
+}
+function drawProjectileTrail(p) {
+  if (p.kind !== 'ball' || p.tsunami) return;
+  const col = p.elem === 'fire' ? '255,120,30' : p.elem === 'water' ? '70,160,255' : p.col;
+  const sp = Math.hypot(p.vx, p.vy) || 1, ux = p.vx / sp, uy = p.vy / sp, L = sp * 7 + p.r * 3, w = p.r * 0.9;
+  const tx = p.x - ux * L, ty = p.y - uy * L, nx = -uy, ny = ux;
+  const g = ctx.createLinearGradient(p.x, p.y, tx, ty);
+  g.addColorStop(0, `rgba(${col},0.55)`); g.addColorStop(0.4, `rgba(${col},0.22)`); g.addColorStop(1, `rgba(${col},0)`);
+  ctx.fillStyle = g; ctx.beginPath(); ctx.moveTo(p.x + nx * w, p.y + ny * w); ctx.lineTo(tx, ty); ctx.lineTo(p.x - nx * w, p.y - ny * w); ctx.closePath(); ctx.fill();
+  const h = ctx.createRadialGradient(p.x, p.y, p.r * 0.5, p.x, p.y, p.r * 2.8);
+  h.addColorStop(0, `rgba(${col},${0.25 + 0.25 * p.c})`); h.addColorStop(1, `rgba(${col},0)`);
+  ctx.fillStyle = h; ctx.fillRect(p.x - p.r * 2.8, p.y - p.r * 2.8, p.r * 5.6, p.r * 5.6);
+  if (p.c > 0.4) { // electric crackle
+    ctx.strokeStyle = 'rgba(255,255,255,0.85)'; ctx.lineWidth = 1.5;
+    for (let k = 0; k < 2 + (p.c * 3 | 0); k++) {
+      let a = Math.random() * 6.28, x = p.x + Math.cos(a) * p.r * 0.8, y = p.y + Math.sin(a) * p.r * 0.8;
+      ctx.beginPath(); ctx.moveTo(x, y);
+      for (let j = 0; j < 4; j++) { a += rand(-0.8, 0.8); x += Math.cos(a) * p.r * 0.45; y += Math.sin(a) * p.r * 0.45; ctx.lineTo(x, y); }
+      ctx.stroke();
+    }
+  }
+}
 function drawProjectileAdd(p) {
+  drawProjectileTrail(p);
   if (p.kind === 'boulder') return;
   if (p.kind === 'shock') { // a crescent of compressed air
     ctx.save(); ctx.translate(p.x, p.y); ctx.rotate(Math.atan2(p.vy, p.vx));
@@ -6505,14 +7015,17 @@ function render() {
   if (terrainDirty) { if (tDY1 >= tDY0) tctx.putImageData(tImg, 0, 0, 0, tDY0, GW, tDY1 - tDY0 + 1); else tctx.putImageData(tImg, 0, 0); terrainDirty = false; tDY0 = 1e9; tDY1 = -1; }
   ctx.drawImage(tCanvas, 0, 0, WORLD_W, WORLD_H);
   drawLakeLife(z);
+  drawUnderglow(z);
   for (const b of bodies) {
     ctx.save(); ctx.translate(b.x, b.y); ctx.rotate(b.a);
     ctx.drawImage(b.cv, -b.ox, -b.oy, b.w * CELL, b.h * CELL);
     ctx.restore();
   }
   for (const p of projs) if (p.kind === 'boulder') drawBoulder(p);
+  drawHeadlights(z);
   drawCivs(z);
   drawParticlesNormal();
+  drawHazardsFx(z);
   for (const f of fighters) drawTrail(f);
   for (const f of fighters) if (f.boostVis > 0.02) {
     const p = 0.75 + Math.sin(performance.now() / 70 + f.idx) * 0.25, a = f.boostVis;
@@ -6532,6 +7045,7 @@ function render() {
   drawParticlesAdd();
   ctx.setTransform(1, 0, 0, 1, 0, 0);
 
+  drawSuperFx(z, sx, sy);
   const hadImpact = impactT > 0, flashy = flashA > 0.04 || hadImpact;
   if (flashA > 0.01) { ctx.fillStyle = `rgba(255,250,240,${Math.min(flashA, 0.6)})`; ctx.fillRect(0, 0, VW, VH); flashA *= 0.82; }
   if (impactT > 0) {
@@ -6557,7 +7071,7 @@ function render() {
   drawTexts(z);
   drawPursuePrompt(z);
   uiButtons = [];
-  if (game.mode === 'title') helpOpen ? drawHelp() : drawTitle();
+  if (game.mode === 'title') helpOpen ? drawHelp() : recordsOpen ? drawRecords() : drawTitle();
   else if (game.mode === 'select') drawSelect();
   else { drawHUD(); drawRoundText(); }
   drawCrosshair();
@@ -6626,8 +7140,9 @@ function drawHUD() {
     ctx.fillRect(left ? ex : ex + ew - e, ey, e, 8);
     ctx.fillStyle = 'rgba(0,0,0,0.6)';
     for (let k = 1; k < 5; k++) ctx.fillRect(ex + ew * k / 5 - 1, ey, 2, 8);
-    const label = (game.vsCPU && i === 1) ? `${f.skin.name} (CPU)` : `${f.skin.name}  P${i + 1}`;
-    txt(label, left ? x : x + bw, ey + 26, 18, '#fff', left ? 'left' : 'right');
+    const label = left ? `${tagOf(f)}  ${f.skin.name}` : `${f.skin.name}  ${tagOf(f)}`;
+    txt(label, left ? x : x + bw, ey + 26, 18, `rgb(${teamOf(f)})`, left ? 'left' : 'right');
+    ctx.fillStyle = `rgb(${teamOf(f)})`; ctx.fillRect(x - 4, y - 8, bw + 8, 3); // team stripe over the bar
     drawSpecialHUD(f, left ? x : x + bw, ey + 44, left);
     for (let k = 0; k < 2; k++) {
       const wx = left ? x + bw - 14 - k * 22 : x + 14 + k * 22;
@@ -6642,30 +7157,74 @@ function drawHUD() {
   }
   txt(`ROUND ${game.round}`, VW / 2, pad + 10, 18, '#fff');
 }
+// per-player bests count only for human players; round-wide ones (destruction) count for any round you played
+const tonnes = c => Math.round(c * 0.035);
+const kmh = v => Math.round(v * 60 * PX_TO_M * 3.6);
+const RECORD_DEF = [
+  ['hit', 'Biggest hit', v => Math.round(v) + ' dmg', true],
+  ['combo', 'Longest combo', v => v + ' hits', true],
+  ['alt', 'Highest altitude', v => Math.round(v * PX_TO_M) + ' m', true],
+  ['speed', 'Top speed', v => kmh(v).toLocaleString() + ' km/h', true],
+  ['collapses', 'Most buildings toppled (one round)', v => String(v), false],
+  ['cells', 'Most city destroyed (one round)', v => tonnes(v).toLocaleString() + ' tonnes', false],
+  ['planes', 'Most aircraft downed (one round)', v => String(v), false],
+  ['civs', 'Most civilians lost (one round)', v => String(v), false],
+  ['slams', 'Most slams (one round)', v => String(v), false],
+];
+const TOTAL_DEF = [['rounds', 'Rounds played'], ['roundsWon', 'Rounds won'], ['matchesWon', 'Matches won'], ['collapses', 'Buildings toppled'], ['cells', 'City destroyed', tonnes], ['civs', 'Civilians lost'], ['planes', 'Aircraft downed']];
+let records = (() => { try { return JSON.parse(localStorage.getItem('cataclysm-records') || 'null'); } catch (e) { return null; } })() || {};
+records.best = records.best || {}; records.total = records.total || {};
+const saveRecords = () => { try { localStorage.setItem('cataclysm-records', JSON.stringify(records)); } catch (e) { } };
+let recordsOpen = false;
+// called once per round, the moment the result is in
+function commitRound(W) {
+  const R = roundStats, nb = R.newBest = new Set();
+  for (const [k, , , per] of RECORD_DEF) {
+    const v = per ? (R[k].who >= 0 && !isAI(fighters[R[k].who]) ? R[k].v : 0) : R[k];
+    if (v > 0 && v > (records.best[k] || 0)) { records.best[k] = v; nb.add(k); }
+  }
+  const T = records.total, add = (k, v) => { T[k] = (T[k] || 0) + v; };
+  add('rounds', 1); if (W && !isAI(W)) add('roundsWon', 1);
+  add('collapses', R.collapses); add('cells', R.cells); add('civs', R.civs); add('planes', R.planes);
+  saveRecords();
+}
+function drawRecords() {
+  ctx.fillStyle = 'rgba(4,2,10,0.9)'; ctx.fillRect(0, 0, VW, VH);
+  const rows = RECORD_DEF.length + TOTAL_DEF.length + 2, lh = Math.min(30, (VH - 230) / rows);
+  let y = Math.max(110, VH / 2 - rows * lh / 2);
+  txt('RECORDS', VW / 2, y - 60, 52, '#ffcf3a');
+  txt('PERSONAL BESTS', VW / 2, y, 16, '#ffb070', 'center', false); y += lh;
+  for (const [k, label, fmt] of RECORD_DEF) { txt(label, VW / 2 - 20, y, 17, '#e6e0ee', 'right', false); txt(records.best[k] ? fmt(records.best[k]) : '-', VW / 2 + 20, y, 18, '#fff', 'left', false); y += lh; }
+  y += lh * 0.5; txt('ALL TIME', VW / 2, y, 16, '#ffb070', 'center', false); y += lh;
+  for (const [k, label, fmt] of TOTAL_DEF) { const v = records.total[k] || 0; txt(label, VW / 2 - 20, y, 17, '#e6e0ee', 'right', false); txt(fmt ? fmt(v).toLocaleString() + ' tonnes' : v.toLocaleString(), VW / 2 + 20, y, 18, '#fff', 'left', false); y += lh; }
+  button('BACK', VW / 2 - 100, y + 14, 200, 50, () => { recordsOpen = false; });
+}
 function drawWreckReport(y0) {
   const t = game.roundState === 'over' ? 1 : clamp((game.victoryT - 45) / 25, 0, 1);
   if (t <= 0) return;
   const who = r => r.who < 0 ? '' : fighters[r.who].skin.name, col = r => r.who < 0 ? '#ddd' : `rgb(${fighters[r.who].skin.aura})`;
   const rows = [
-    ['Buildings toppled', String(roundStats.collapses), null],
-    ['City destroyed', Math.round(roundStats.cells * 0.035).toLocaleString() + ' tonnes', null],
-    ['Aircraft downed', String(roundStats.planes), null],
-    ['Civilians lost', String(roundStats.civs), null],
-    ['Slams', String(roundStats.slams), null],
-    ['Biggest hit', Math.round(roundStats.hit.v) + ' dmg', roundStats.hit],
-    ['Longest combo', roundStats.combo.v + ' hits', roundStats.combo],
-    ['Highest altitude', Math.round(roundStats.alt.v * PX_TO_M) + ' m', roundStats.alt],
-    ['Top speed', Math.round(roundStats.speed.v * 60 * PX_TO_M * 3.6).toLocaleString() + ' km/h', roundStats.speed],
+    ['Buildings toppled', String(roundStats.collapses), null, 'collapses'],
+    ['City destroyed', Math.round(roundStats.cells * 0.035).toLocaleString() + ' tonnes', null, 'cells'],
+    ['Aircraft downed', String(roundStats.planes), null, 'planes'],
+    ['Civilians lost', String(roundStats.civs), null, 'civs'],
+    ['Slams', String(roundStats.slams), null, 'slams'],
+    ['Biggest hit', Math.round(roundStats.hit.v) + ' dmg', roundStats.hit, 'hit'],
+    ['Longest combo', roundStats.combo.v + ' hits', roundStats.combo, 'combo'],
+    ['Highest altitude', Math.round(roundStats.alt.v * PX_TO_M) + ' m', roundStats.alt, 'alt'],
+    ['Top speed', Math.round(roundStats.speed.v * 60 * PX_TO_M * 3.6).toLocaleString() + ' km/h', roundStats.speed, 'speed'],
   ];
+  const nb = roundStats.newBest || new Set();
   const w = 560, lh = clamp((VH - y0 - 70) / rows.length, 17, 26), h = rows.length * lh + 54, x = VW / 2 - w / 2;
   ctx.save(); ctx.globalAlpha = t;
   ctx.fillStyle = 'rgba(8,6,16,0.72)'; ctx.fillRect(x, y0, w, h);
   ctx.strokeStyle = 'rgba(255,200,120,0.6)'; ctx.lineWidth = 2; ctx.strokeRect(x, y0, w, h);
   txt('WRECKAGE REPORT', VW / 2, y0 + 22, 20, '#ffcf8a');
-  rows.forEach(([label, val, rec], i) => {
-    const y = y0 + 50 + i * lh;
+  rows.forEach(([label, val, rec, key], i) => {
+    const y = y0 + 50 + i * lh, best = nb.has(key);
     txt(label, x + 24, y, 16, '#cfc8d8', 'left');
-    txt(val, x + w * 0.62, y, 17, '#fff', 'center');
+    txt(val, x + w * 0.62, y, 17, best ? '#ffcf3a' : '#fff', 'center');
+    if (best) { const p = 0.75 + Math.sin(performance.now() / 150) * 0.25; txt('NEW BEST!', x + w * 0.62 + 68, y, 11, `rgba(255,207,58,${p})`, 'left', false); }
     if (rec) txt(who(rec), x + w - 24, y, 14, col(rec), 'right');
   });
   ctx.restore();
@@ -6792,6 +7351,7 @@ const TITLE_MENU = [
   ['VS CPU', '1', () => openSelect(true)],
   ['2 PLAYERS', '2', () => openSelect(false)],
   ['CONTROLS', 'H', () => { helpOpen = true; }],
+  ['RECORDS', '', () => { recordsOpen = true; }],
   ['SETTINGS', '', () => openSettings()],
 ];
 function titleLayout() {
@@ -6824,6 +7384,18 @@ function drawTitle() {
 // ===== what's new: shown on the title screen. Each push adds a NEW entry at the top (newest first);
 // the panel shows only the newest entry's first few lines, older ones fold away behind "Older updates".
 const UPDATES = [
+  { date: 'Nov 30, 2026', title: 'The underground', changes: [
+    'YOU are always blue and the CPU always red, and the camera keeps you in shot during slams',
+    'Specials look the part: flame and lightning columns, a real tidal wave and tornado, super flashes',
+    'Charging an energy blast tears up the ground and everything near it',
+    'Personal bests: NEW BEST! on the wreckage report, plus a RECORDS screen',
+    'Getting spiked into the ground keeps its speed: no more slow-mo float right before impact',
+    'A lakeside cabin and a dock with fishermen',
+    'A subway runs under the city: stations, stairs down from the street, and trains that will flatten you',
+    'Smash a train hard enough and it derails',
+    'Crystal caves that shatter into sparkles, and gas pockets that explode when you crack them',
+    'Burst water mains, a hidden bunker, and a T-rex fossil to dig up',
+  ] },
   { date: 'Nov 30, 2026', title: 'Civilians & carnage', changes: [
     'Civilians roam the city, panic near fights, and die horribly by accident (gore can be turned off in Settings)',
     'Fighters get bruised and bloodied as they lose health',
