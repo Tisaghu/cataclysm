@@ -26,6 +26,8 @@ const SETTINGS_DEF = [
   { sec: 'GENERAL', k: 'boostToggle', label: 'Boost (Shift)', min: 0, max: 1, step: 1, def: 1, fmt: v => v < 0.5 ? 'Hold' : 'Tap to toggle' },
   { sec: 'GENERAL', k: 'camFollow', label: 'Camera', min: 0, max: 1, step: 1, def: 0, fmt: v => v < 0.5 ? 'Both fighters' : 'Follow me' },
   { sec: 'GENERAL', k: 'cpu', label: 'CPU difficulty', min: 0.3, max: 1.8, step: 0.05, def: 1, fmt: v => v < 0.6 ? 'Easy' : v < 1.15 ? 'Normal' : v < 1.5 ? 'Hard' : 'Brutal' },
+  { sec: 'GENERAL', k: 'civs', label: 'Civilians', min: 0, max: 80, step: 5, def: 40, fmt: v => v < 1 ? 'None' : String(Math.round(v)) },
+  { sec: 'GENERAL', k: 'gore', label: 'Blood & gore', min: 0, max: 1, step: 1, def: 1, fmt: v => v < 0.5 ? 'Off' : 'On' },
   { sec: 'GENERAL', k: 'volume', label: 'Volume', min: 0, max: 1.5, step: 0.05, def: 1, fmt: v => v < 0.01 ? 'Muted' : pct(v) }
 ];
 const SET = {};
@@ -42,7 +44,7 @@ const ctx = canvas.getContext('2d');
 let VW = 960, VH = 540;
 
 // ---------------------------------------------------------------- tuning
-const CELL = 4, GW = 2400, GH = 1100;
+const CELL = 4, GW = 3000, GH = 1100;
 const GROUND_ROW = 805;            // where the surface sits; everything below is earth, rock and caves
 const DEEP_ROW = GROUND_ROW + 60;  // below this, rock counts as solidly anchored (keeps structure checks fast) // tall world: room for skyscrapers and sky-high fights
 const WORLD_W = GW * CELL, WORLD_H = GH * CELL;
@@ -89,9 +91,16 @@ const DECO = [
   [255, 220, 140], [170, 50, 50], [200, 170, 60], [50, 140, 140], // 16 lamp, 17-19 books
   [210, 212, 215], [120, 180, 230], [44, 36, 32],            // 20 appliance, 21 water, 22 baseboard
   [180, 140, 60], [90, 120, 160],                            // 23 frame, 24 art
-  [64, 132, 52], [104, 170, 70]                              // 25-26 grass tufts
+  [64, 132, 52], [104, 170, 70],                             // 25-26 grass tufts
+  [50, 46, 48]                                               // 27 ruined inner wall (exposed concrete)
 ];
-const D_GRASS1 = 25, D_GRASS2 = 26;
+const D_GRASS1 = 25, D_GRASS2 = 26, D_RUIN = 27;
+// smashing a back wall exposes the ruined structure behind it; only big blasts clear that too
+function ruinBack(i, power) {
+  if (back[i] === D_RUIN) { if (power >= 3) back[i] = 0; }
+  else if (back[i] >= D_GRASS1 && back[i] <= D_GRASS2) back[i] = 0;
+  else { back[i] = D_RUIN; dshade[i] = ((i * 2654435761) >>> 28) - 10 + (((i * 40503) >>> 7) % 3 === 0 ? -12 : 0); }
+}
 const D_WOOD_D = 5, D_WOOD_L = 6, D_RED = 7, D_BLUE = 8, D_GREEN = 9, D_METAL = 10, D_SCREEN = 11, D_GLOW = 12,
       D_PLANT = 13, D_POT = 14, D_PAPER = 15, D_LAMP = 16, D_BOOK1 = 17, D_BOOK2 = 18, D_BOOK3 = 19,
       D_APPL = 20, D_WATER = 21, D_BASE = 22, D_FRAME = 23, D_ART = 24;
@@ -105,6 +114,7 @@ const loose = new Uint8Array(N);   // settled rubble: solid to stand on, but fig
 const back = new Uint8Array(N);    // interior back wall layer
 const prop = new Uint8Array(N);    // furniture layer
 const dshade = new Int8Array(N);
+const stain = new Uint8Array(N);   // blood soaked into terrain / walls
 const visited = new Uint8Array(N);
 const queue = new Int32Array(N);
 const tCanvas = document.createElement('canvas');
@@ -155,6 +165,7 @@ function paint(i) {
   const M = MATS[m], s = shade[i] - (dmg[i] >> 3); // stressed material darkens before it gives way
   tData[o] = M.c[0] + s; tData[o + 1] = M.c[1] + s; tData[o + 2] = M.c[2] + s;
   tData[o + 3] = M.a || 255;
+  if (stain[i]) { const k = stain[i] / 255; tData[o] = tData[o] * (1 - k) + 105 * k; tData[o + 1] = tData[o + 1] * (1 - k) + 6 * k; tData[o + 2] = tData[o + 2] * (1 - k) + 10 * k; }
 }
 const propShade = i => ((i * 7919) % 11) - 5;
 function paintDeco(i) {
@@ -162,7 +173,9 @@ function paintDeco(i) {
   if (ry < dDY0) dDY0 = ry; if (ry > dDY1) dDY1 = ry;
   if (p) { const c = DECO[p], s = propShade(i); dData[o] = c[0] + s; dData[o + 1] = c[1] + s; dData[o + 2] = c[2] + s; dData[o + 3] = 255; return; }
   const b = back[i];
-  if (b) { const c = DECO[b], s = dshade[i]; dData[o] = c[0] + s; dData[o + 1] = c[1] + s; dData[o + 2] = c[2] + s; dData[o + 3] = 255; return; }
+  if (b) { const c = DECO[b], s = dshade[i]; dData[o] = c[0] + s; dData[o + 1] = c[1] + s; dData[o + 2] = c[2] + s; dData[o + 3] = 255;
+    if (stain[i]) { const k = stain[i] / 255; dData[o] = dData[o] * (1 - k) + 105 * k; dData[o + 1] = dData[o + 1] * (1 - k) + 6 * k; dData[o + 2] = dData[o + 2] * (1 - k) + 10 * k; }
+    return; }
   dData[o + 3] = 0;
 }
 function setCell(x, y, m, s) {
@@ -615,22 +628,45 @@ function carveCave(cx, cy, rx, ry, pool) {
     if (pool && y > cy + ry * 0.35) pendingWater.push([x, y]); // an underground pool
   }
 }
+let lakeLife = { weeds: [], fish: [] };
 function makeLake(x0, L) {
   let lvl = 0;
+  const bed = new Array(L);
   for (const x of [x0, x0 + L - 1]) lvl = Math.max(lvl, surf[x]);
   lvl += 2; // water surface a little below the lower bank
   for (let x = x0; x < x0 + L; x++) {
-    const t = (x - x0) / (L - 1), depth = Math.round(4 + 44 * Math.pow(Math.sin(Math.PI * t), 0.7));
+    const t = (x - x0) / (L - 1), depth = Math.round(4 + 54 * Math.pow(Math.sin(Math.PI * t), 0.6));
     const bottom = Math.max(surf[x], lvl) + depth;
     for (let y = surf[x] - 2; y < bottom; y++) { const i = y * GW + x; if (grid[i] !== BEDROCK) grid[i] = 0; }
     for (let y = bottom; y < bottom + 3; y++) setRaw(x, y, DIRT); // a soft lakebed
     for (let y = lvl; y < bottom; y++) pendingWater.push([x, y]);
+    bed[x - x0] = bottom;
   }
   lakeInfo = { x0, x1: x0 + L, level: lvl };
+  lakeLife = { weeds: [], fish: [] };
+  for (let k = 0; k < Math.floor(L / 26); k++) { // boulders resting on the bed
+    const rx = x0 + 14 + Math.floor(Math.random() * (L - 28)), by = bed[rx - x0], r = rand(2, 6);
+    if (by - lvl < r * 2 + 4) continue;
+    for (let dy = -Math.ceil(r); dy <= 1; dy++) for (let dx = -Math.ceil(r * 1.3); dx <= Math.ceil(r * 1.3); dx++)
+      if ((dx / 1.3) ** 2 + dy * dy <= r * r) setRaw(rx + dx, by - 1 + dy + Math.round(r * 0.35), STONE);
+  }
+  for (let x = x0 + 6; x < x0 + L - 6; x += Math.floor(rand(3, 9))) { // seaweed clumps
+    const by = bed[x - x0], room = by - lvl - 3;
+    if (room < 6 || grid[(by - 1) * GW + x] || Math.random() < 0.3) continue;
+    const n = 1 + ((Math.random() * 3) | 0);
+    for (let j = 0; j < n; j++) lakeLife.weeds.push({ x: x * CELL + 0.5 + j * 1.4, y: by * CELL, n: Math.min(room - 2, Math.floor(rand(4, 16))), ph: rand(0, 6.28), col: Math.random() < 0.5 ? '52,120,60' : '74,140,70', bend: 0 });
+  }
+  for (let k = 0; k < Math.floor(L / 26); k++) { // fish
+    const fx = x0 + 10 + Math.random() * (L - 20), by = bed[Math.floor(fx) - x0];
+    if (by - lvl < 8) continue;
+    const dir = Math.random() < 0.5 ? -1 : 1;
+    lakeLife.fish.push({ x: fx * CELL, y: rand(lvl + 3, by - 3) * CELL, vx: dir * 0.6, vy: 0, tx: dir * rand(0.4, 1), ty: 0, turnT: rand(30, 200), scared: 0, dry: 0,
+      len: rand(7, 13), col: ['200,205,215', '230,140,60', '120,150,170', '210,190,90'][(Math.random() * 4) | 0] });
+  }
 }
 function genLevel() {
-  water.fill(0); wstill.fill(0); waterCount = 0; waterList = []; pendingWater = []; lakeInfo = null;
-  grid.fill(0); shade.fill(0); dmg.fill(0); back.fill(0); prop.fill(0); dshade.fill(0); loose.fill(0);
+  water.fill(0); wstill.fill(0); waterCount = 0; waterList = []; pendingWater = []; lakeInfo = null; lakeLife = { weeds: [], fish: [] };
+  grid.fill(0); shade.fill(0); dmg.fill(0); back.fill(0); prop.fill(0); dshade.fill(0); loose.fill(0); stain.fill(0);
   structs = [];
   const base = GROUND_ROW;
   const p1 = rand(0, 6.28), p2 = rand(0, 6.28), amp = rand(4, 10);
@@ -669,7 +705,7 @@ function genLevel() {
   const cw = 64 + Math.floor(rand(0, 20));
   building(Math.round(GW / 2 - cw / 2), cw, 2 + Math.floor(rand(0, 2)), Math.random() < 0.5 ? BRICK : CONCRETE);
   // a big lake on one side of the map (with a boat on it, added each round)
-  const L = Math.floor(rand(170, 230));
+  const L = Math.floor(rand(400, 470));
   if (lakeLeft) {
     const lx = Math.floor(rand(90, s1 - 60 - L));
     makeLake(lx, L);
@@ -783,6 +819,7 @@ function updatePending() {
 }
 function collapseStruct(s, yf) { return envSfx((s.x0 + s.x1) / 2 * CELL, yf * CELL, () => collapseStructAt(s, yf)); }
 function collapseStructAt(s, yf) {
+  civAlarm((s.x0 + s.x1) / 2 * CELL, yf * CELL, 900);
   roundStats.collapses++;
   collapses++;
   let L = 0, R = 0;
@@ -810,12 +847,15 @@ function collapseStructAt(s, yf) {
   }
   // back walls and furniture don't ride along as one painted slab: they shatter into
   // loose chunks that tumble out separately (furniture in smaller, denser pieces)
+  const decos = [];
   for (let ty = s.top; ty < yf - 2; ty += 3) for (let tx = s.x0; tx < s.x1; tx += 3) {
     let pc = 0, bc = 0;
+    const keep = Math.random() < 0.75;
     for (let y = ty; y < Math.min(ty + 3, yf - 2); y++) for (let x = tx; x < Math.min(tx + 3, s.x1); x++) {
       const i = y * GW + x;
       if (!back[i] && !prop[i]) continue;
-      if (prop[i]) pc = prop[i]; else if (back[i]) bc = back[i];
+      if (keep && cells.length >= 10) decos.push([x, y, back[i], prop[i], dshade[i]]);
+      else if (prop[i]) pc = prop[i]; else if (back[i]) bc = back[i];
       back[i] = 0; prop[i] = 0; paintDeco(i);
     }
     const c = pc || bc;
@@ -825,7 +865,7 @@ function collapseStructAt(s, yf) {
     const p = parts[parts.length - 1];
     if (p && p.x === px && p.y === py) { p.s = CELL * (pc ? rand(1.2, 2.2) : rand(2, 3.4)); p.life = rand(160, 320); }
   }
-  if (cells.length >= 10) makeBodyCells(cells, tilt * 0.4, 0, tilt * 0.006, 0, null).cd = 0;
+  if (cells.length >= 10) makeBodyCells(cells, tilt * 0.4, 0, tilt * 0.006, 0, decos.length ? decos : null).cd = 0;
   else for (const c of cells) spawnDebris(c[0] * CELL + 2, c[1] * CELL + 2, c[2], c[3], rand(-1, 1), 0);
   const by = yf * CELL;
   for (let k = 0; k < 22; k++) addDust(rand(s.x0, s.x1) * CELL, by + rand(-8, 8), rand(-4, 4), rand(-1, 0.5), rand(20, 46), rand(100, 180), '150,140,130');
@@ -859,9 +899,23 @@ function checkStructure() {
       }
       terrainDirty = true;
     } else {
-      const cells = new Array(qt);
-      for (let k = 0; k < qt; k++) { const i = queue[k]; cells[k] = [i % GW, (i / GW) | 0, grid[i], shade[i]]; grid[i] = 0; dmg[i] = 0; paint(i); }
-      makeBodyCells(cells, 0, 0, rand(-0.002, 0.002), 0, null).cd = 0;
+      const cells = new Array(qt), rowMin = new Map(), rowMax = new Map();
+      for (let k = 0; k < qt; k++) {
+        const i = queue[k], x = i % GW, y = (i / GW) | 0;
+        cells[k] = [x, y, grid[i], shade[i]]; grid[i] = 0; dmg[i] = 0; paint(i);
+        if (!(rowMin.get(y) <= x)) rowMin.set(y, x); if (!(rowMax.get(y) >= x)) rowMax.set(y, x);
+      }
+      const decos = [];
+      for (const [y, x0] of rowMin) {
+        const x1 = rowMax.get(y);
+        if (x1 - x0 > 400) continue;
+        for (let x = x0 + 1; x < x1; x++) {
+          const i = y * GW + x;
+          if ((back[i] || prop[i]) && y < surf[x]) { decos.push([x, y, back[i], prop[i], dshade[i]]); back[i] = 0; prop[i] = 0; paintDeco(i); }
+        }
+      }
+      if (decos.length) decoDirty = true;
+      makeBodyCells(cells, 0, 0, rand(-0.002, 0.002), 0, decos.length ? decos : null).cd = 0;
       terrainDirty = true;
       if (qt > 300) envSfx((queue[0] % GW) * CELL, ((queue[0] / GW) | 0) * CELL, () => Sfx.crumble(0.7));
     }
@@ -1141,6 +1195,17 @@ function bodyVsFighter(b, f) {
     b.data[li] = 0; hit++;
   }
   if (!hit) return;
+  if (b.isBoat || b.boatPiece) {
+    const fsp = Math.hypot(f.vx, f.vy);
+    f.vx *= 0.9; f.vy *= 0.9;
+    rebuildBody(b);
+    crumbleBody(b, f.x, f.y - 30, clamp(8 + fsp * 0.7, 10, 50), f.vx * 0.5, f.vy * 0.4 - 2);
+    for (let k = 0; k < 14; k++) spawnDecoDebris(f.x + rand(-20, 20), f.y - rand(0, 50), D_WOOD_L, f.vx * rand(0.3, 0.8) + rand(-3, 3), f.vy * rand(0.2, 0.5) - rand(2, 6));
+    if (b.inWater) splashWater(f.x, f.y, 30 + fsp, f.vx * 0.3, -6 - fsp * 0.2, 40);
+    if (b.M > 120 && fsp > 15 && !b.hit[f.idx]) { b.hit[f.idx] = true; breakBoat(b, f.x, f.y - 30, fsp * 0.4); }
+    envSfx(f.x, f.y, () => { Sfx.crumble(clamp(fsp / 30, 0.3, 1)); });
+    if (b.M <= 0) return;
+  }
   if (b.plane != null || b.wreck) {
     const fsp = Math.hypot(f.vx, f.vy);
     f.vx *= 0.97; f.vy *= 0.97;
@@ -1208,23 +1273,473 @@ function settleBody(b) {
   if (b.M > 200) for (let k = 0; k < 6; k++) addDust(rand(x0, x1), y1 - rand(0, 10), rand(-2, 2), rand(-1, 0), rand(16, 30), rand(60, 100), '150,140,130');
   terrainDirty = true; decoDirty = true; structDirty = true;
 }
+// a big enough hit snaps a boat into pieces that each float (or sink) on their own
+function breakBoat(b, px, py, imp) {
+  if (b.M <= 0) return;
+  const n0 = bodies.length;
+  splitBody(b, px, py, imp);
+  for (let k = n0; k < bodies.length; k++) { const q = bodies[k]; q.boatPiece = true; q.av += rand(-0.03, 0.03); q.vy -= rand(1, 3); }
+  b.boatPiece = true;
+  for (let i = 0; i < 26; i++) spawnDecoDebris(px + rand(-30, 30), py + rand(-20, 20), Math.random() < 0.5 ? D_WOOD_L : D_WOOD_D, rand(-7, 7), rand(-9, -2));
+  envSfx(px, py, () => { Sfx.crumble(1); Sfx.boom(0.4); });
+}
+const wetAt = (x, y) => { const gx = (x / CELL) | 0, gy = (y / CELL) | 0; if (gx < 0 || gx >= GW || gy < 0 || gy >= GH) return false; const i = gy * GW + gx; return !!water[i] && !grid[i]; };
+function updateLakeLife() {
+  const L = lakeLife;
+  // seaweed: torn loose if the bed under it is gone, the water drained, or something tore through it
+  if (frame % 20 === 0) for (let k = L.weeds.length - 1; k >= 0; k--) {
+    const w = L.weeds[k];
+    if (!solidPt(w.x, w.y + 2) || !wetAt(w.x, w.y - 3)) { for (let j = 0; j < 3; j++) spawnDecoDebris(w.x, w.y - rand(0, w.n * 5), D_PLANT, rand(-1, 1), rand(-2, 0)); L.weeds.splice(k, 1); }
+  }
+  for (const w of L.weeds) {
+    w.bend *= 0.95;
+    for (const f of fighters) {
+      const dx = w.x - f.x, dy = (w.y - w.n * 2.5) - (f.y - 30);
+      if (Math.abs(dx) < 50 && Math.abs(dy) < w.n * 3 + 40) {
+        const sp = Math.hypot(f.vx, f.vy);
+        w.bend += clamp(f.vx * 0.04, -0.3, 0.3); w.bend = clamp(w.bend, -2, 2);
+        if (sp > 14 && Math.random() < 0.3) { w.n = Math.max(0, w.n - 3); for (let j = 0; j < 2; j++) spawnDecoDebris(w.x, w.y - w.n * 5, D_PLANT, f.vx * 0.3, rand(-2, 0)); }
+      }
+    }
+  }
+  for (let k = L.weeds.length - 1; k >= 0; k--) if (L.weeds[k].n < 2) L.weeds.splice(k, 1);
+  // fish: wander, school loosely, dart away from anything big and fast; flop about if stranded
+  for (let k = L.fish.length - 1; k >= 0; k--) {
+    const f = L.fish[k];
+    if (wetAt(f.x, f.y)) {
+      f.dry = 0;
+      for (const p of fighters) {
+        const dx = f.x - p.x, dy = f.y - (p.y - 30), d = Math.hypot(dx, dy) || 1;
+        if (d < 170) { f.vx += dx / d * 0.35; f.vy += dy / d * 0.2; f.scared = 50; }
+      }
+      if (--f.turnT <= 0) { f.turnT = rand(60, 260); f.tx = (Math.random() < 0.7 ? Math.sign(f.tx) || 1 : -Math.sign(f.tx) || 1) * rand(0.3, 1); f.ty = rand(-0.25, 0.25); }
+      const sp = f.scared > 0 ? 3 : 1;
+      f.vx += (f.tx * sp - f.vx) * 0.04; f.vy += (f.ty - f.vy) * 0.05;
+      if (f.scared > 0) f.scared--;
+      const lim = f.scared > 0 ? 5 : 1.6; f.vx = clamp(f.vx, -lim, lim); f.vy = clamp(f.vy, -lim * 0.6, lim * 0.6);
+      // feel ahead: turn back from rock, banks and the surface
+      const ax = f.x + Math.sign(f.vx) * (f.len + 6);
+      if (!wetAt(ax, f.y)) { f.vx = -f.vx * 0.7; f.tx = -f.tx; }
+      if (!wetAt(f.x, f.y - 8)) f.vy = Math.abs(f.vy) * 0.5 + 0.1;
+      if (!wetAt(f.x, f.y + 8)) f.vy = -Math.abs(f.vy) * 0.5 - 0.1;
+      f.x += f.vx; f.y += f.vy;
+    } else { // out of the water: fall, then flop around
+      f.dry++;
+      f.vy = Math.min(f.vy + G, 12); f.vx *= 0.98;
+      if (solidPt(f.x, f.y + f.vy + 2)) {
+        f.vy = 0; f.vx *= 0.6;
+        if (f.dry < 700 && Math.random() < 0.06) { f.vy = -rand(2, 4.5); f.vx = rand(-1.5, 1.5); }
+        while (solidPt(f.x, f.y + 1) && f.y > 0) f.y -= 1;
+      }
+      f.x += f.vx; f.y += f.vy;
+      if (f.dry > 1400 || f.y > WORLD_H) L.fish.splice(k, 1);
+    }
+  }
+}
+function drawLakeLife(z) {
+  const L = lakeLife; if (!L.weeds.length && !L.fish.length) return;
+  const hw = VW / 2 / z + 60, hh = VH / 2 / z + 60, t = frame / 60;
+  ctx.save(); ctx.lineCap = 'round';
+  for (const w of L.weeds) {
+    if (Math.abs(w.x - cam.x) > hw || Math.abs(w.y - cam.y) > hh + 100) continue;
+    ctx.strokeStyle = `rgb(${w.col})`; ctx.lineWidth = 2.5;
+    ctx.beginPath(); ctx.moveTo(w.x, w.y);
+    let x = w.x, y = w.y;
+    for (let i = 1; i <= w.n; i++) {
+      const sway = Math.sin(t * 1.4 + w.ph + i * 0.45) * 0.35 + w.bend * 0.5;
+      x += Math.sin(sway) * 5 * (i / w.n + 0.3); y -= 5;
+      ctx.lineTo(x, y);
+    }
+    ctx.stroke();
+  }
+  for (const f of L.fish) {
+    if (Math.abs(f.x - cam.x) > hw || Math.abs(f.y - cam.y) > hh) continue;
+    const d = f.vx < 0 ? -1 : 1, l = f.len, wag = Math.sin(t * (f.scared > 0 ? 30 : 9) + f.x * 0.1) * (f.dry ? 4 : 2);
+    ctx.fillStyle = `rgb(${f.col})`;
+    ctx.beginPath(); ctx.ellipse(f.x, f.y, l / 2, l / 5 + 1, f.dry ? Math.sin(t * 9) * 0.6 : 0, 0, 6.2832); ctx.fill();
+    ctx.beginPath(); ctx.moveTo(f.x - d * l * 0.4, f.y); ctx.lineTo(f.x - d * l * 0.8, f.y - l / 4 + wag); ctx.lineTo(f.x - d * l * 0.8, f.y + l / 4 + wag); ctx.closePath(); ctx.fill();
+    ctx.fillStyle = '#111'; ctx.fillRect(f.x + d * l * 0.28 - 1, f.y - 1.5, 2, 2);
+  }
+  ctx.restore();
+}
+// ============================================================ civilians
+// Ordinary people going about their day on the streets, rooftops and office floors.
+// They panic and run when a fight gets close, and anything big enough kills them:
+// fighters flying past, falling wreckage, blasts, long falls. Dead ones become ragdolls
+// that bleed, stain what they land on, and can come apart on hard enough hits.
+let civs = [], blood = [];
+const CIV_SHIRTS = ['196,64,60', '62,108,196', '226,196,80', '80,156,92', '232,232,228', '146,92,178', '226,128,52', '74,74,86', '60,170,180'];
+const CIV_PANTS = ['44,52,78', '60,60,64', '110,90,64', '30,30,34', '86,96,120'];
+const CIV_SKINS = ['242,206,172', '222,172,132', '176,124,88', '122,82,56'];
+const CIV_HAIR = ['30,24,20', '86,56,30', '200,170,90', '120,120,120', '20,20,24'];
+// ragdoll joints: 0 head, 1 neck, 2 pelvis, 3/4 left elbow/hand, 5/6 right elbow/hand, 7/8 left knee/foot, 9/10 right knee/foot
+const CIV_LINKS = [[0, 1, 'skin'], [1, 2, 'shirt'], [1, 3, 'shirt'], [3, 4, 'skin'], [1, 5, 'shirt'], [5, 6, 'skin'], [2, 7, 'pants'], [7, 8, 'pants'], [2, 9, 'pants'], [9, 10, 'pants']];
+const CIV_CUTS = [0, 2, 4, 6, 8]; // links that can be severed: head, arms, legs
+const pick = a => a[(Math.random() * a.length) | 0];
+function spawnCivs() {
+  civs = []; blood = [];
+  const n = Math.round(SET.civs);
+  for (let tries = 0; civs.length < n && tries < n * 60; tries++) {
+    const gx = 30 + ((Math.random() * (GW - 60)) | 0);
+    if (spawnCols.some(c => Math.abs(gx - c) < 40)) continue;
+    const spots = [];
+    for (let y = 40; y < DEEP_ROW; y++) {
+      const i = y * GW + gx;
+      if (!grid[i] || grid[i] === GLASS || grid[i - GW] || water[i - GW]) continue;
+      let ok = true;
+      for (let k = 2; k <= 15; k++) if (grid[i - k * GW] || water[i - k * GW]) { ok = false; break; }
+      if (ok) spots.push(y);
+    }
+    if (!spots.length) continue;
+    const y = pick(spots);
+    civs.push({ x: gx * CELL + 2, y: y * CELL, vx: 0, vy: 0, dir: Math.random() < 0.5 ? -1 : 1, h: rand(57, 66), speed: rand(0.5, 1.0),
+      ph: rand(0, 6.28), fear: 0, idleT: rand(60, 400), idle: false, onGround: true, alive: true,
+      shirt: pick(CIV_SHIRTS), pants: pick(CIV_PANTS), skin: pick(CIV_SKINS), hair: pick(CIV_HAIR) });
+  }
+}
+// where each joint is for a standing / walking / panicking civilian
+function civPose(c) {
+  const h = c.h, x = c.x, y = c.y, run = c.fear > 0, moving = Math.abs(c.vx) > 0.15;
+  const amp = !moving ? 0 : run ? 0.75 : 0.42, aL = Math.sin(c.ph) * amp, aR = -aL;
+  const lean = run ? c.dir * h * 0.06 : 0;
+  const hip = [x, y - h * 0.47], neck = [x + lean, y - h * 0.8], head = [x + lean * 1.3, y - h * 0.9];
+  const th = h * 0.24, sh = h * 0.24, up = h * 0.17, fo = h * 0.16;
+  const leg = a => { const k = [hip[0] + Math.sin(a) * th, hip[1] + Math.cos(a) * th]; return [k, [k[0] + Math.sin(a * 0.4 - 0.05 * c.dir) * sh, k[1] + Math.cos(a * 0.4) * sh]]; };
+  let arm;
+  if (run) arm = (side, k) => { const A = side * (Math.PI * 0.82 + Math.sin(c.ph * 2 + k) * 0.25); const e = [neck[0] + Math.sin(A) * up, neck[1] + 2 + Math.cos(A) * up]; return [e, [e[0] + Math.sin(A * 0.95) * fo, e[1] + Math.cos(A * 0.95) * fo]]; };
+  else arm = (side, k) => { const A = (k ? aL : aR) * 0.8 + side * 0.08; const e = [neck[0] + Math.sin(A) * up, neck[1] + 2 + Math.cos(A) * up]; return [e, [e[0] + Math.sin(A + 0.25 * c.dir) * fo, e[1] + Math.cos(A + 0.25 * c.dir) * fo]]; };
+  const [eL, hL] = arm(-1, 0), [eR, hR] = arm(1, 1), [kL, fL] = leg(aL), [kR, fR] = leg(aR);
+  return [head, neck, hip, eL, hL, eR, hR, kL, fL, kR, fR];
+}
+const civBlocked = (x, y, h) => { for (let yy = y - 6; yy > y - h + 4; yy -= 8) if (solidPt(x, yy)) return true; return false; };
+function civAlarm(x, y, r) { for (const c of civs) if (c.alive && Math.abs(c.x - x) < r && Math.abs(c.y - y) < r) { c.fear = Math.max(c.fear, 360); c.dir = c.x < x ? -1 : 1; } }
+function bleed(x, y, vx, vy, n) {
+  if (SET.gore < 0.5) return;
+  for (let k = 0; k < n && blood.length < 1600; k++) blood.push({ x, y, vx: vx + rand(-3, 3), vy: vy + rand(-4, 1.5), r: Math.random() < 0.2 ? 2 : 1 });
+}
+// turn a living civilian into a ragdoll; sev decides how violently (and whether limbs come off)
+function killCiv(c, vx, vy, sev) {
+  if (!c.alive) return;
+  c.alive = false; roundStats.civs++;
+  const P = civPose(c);
+  c.pts = P.map(([x, y]) => ({ x, y, px: x - vx - rand(-1, 1), py: y - vy - rand(-1, 1) }));
+  c.len = CIV_LINKS.map(([a, b]) => Math.hypot(P[a][0] - P[b][0], P[a][1] - P[b][1]));
+  c.cut = CIV_LINKS.map(() => false);
+  c.bleeds = []; c.sleep = 0;
+  // spin: the top half goes one way, the feet the other
+  const spin = clamp(vx * 0.08, -1.5, 1.5);
+  c.pts[0].px += spin; c.pts[1].px += spin * 0.6; c.pts[8].px -= spin; c.pts[10].px -= spin;
+  const cx = c.x, cy = c.y - c.h * 0.5;
+  bleed(cx, cy, vx * 0.4, vy * 0.4, Math.round(clamp(sev * 1.2, 8, 60)));
+  c.bleeds.push({ i: 2, t: 120 });
+  if (sev > 22) dismember(c, Math.min(5, 1 + Math.floor((sev - 22) / 10)), vx, vy);
+  envSfx(cx, cy, () => Sfx.splat(clamp(sev / 40, 0.2, 1)));
+}
+function dismember(c, n, vx, vy) {
+  if (SET.gore < 0.5 || !c.pts) return;
+  const left = CIV_CUTS.filter(k => !c.cut[k]);
+  for (let j = 0; j < n && left.length; j++) {
+    const k = left.splice((Math.random() * left.length) | 0, 1)[0];
+    c.cut[k] = true;
+    const [a, b] = CIV_LINKS[k], body = k === 0 ? b : a, part = k === 0 ? a : b;
+    const fly = c.pts[part], ex = rand(-4, 4), ey = rand(1, 5);
+    fly.px -= vx * 0.3 + ex; fly.py -= vy * 0.3 - ey; // the limb (or head) flies off
+    if (k > 0) { const q = c.pts[CIV_LINKS[k + 1][1]]; q.px -= vx * 0.3 + ex; q.py -= vy * 0.3 - ey; } // its hand / foot goes with it
+    const pb = c.pts[body];
+    bleed(pb.x, pb.y, vx * 0.3, vy * 0.3 - 2, 18);
+    c.bleeds.push({ i: body, t: 200 }, { i: part, t: 90 });
+  }
+}
+// something hit an already-dead body: shove it, and on a big hit, tear it apart further
+function hitCorpse(c, vx, vy, sev, x, y) {
+  c.sleep = 0;
+  for (const p of c.pts) { const d = Math.hypot(p.x - x, p.y - y); if (d < 60) { const k = 1 - d / 60; p.px -= vx * k; p.py -= vy * k; } }
+  if (sev > 26) dismember(c, 1 + Math.floor((sev - 26) / 14), vx, vy);
+  if (sev > 10) bleed(c.pts[2].x, c.pts[2].y, vx * 0.3, vy * 0.3, Math.round(sev * 0.4));
+}
+function civBlast(cx, cy, r, power, vx, vy) {
+  civAlarm(cx, cy, r * 8 + 200);
+  const R = r * 1.4 + 20;
+  for (const c of civs) {
+    const x = c.alive ? c.x : c.pts[2].x, y = c.alive ? c.y - c.h * 0.5 : c.pts[2].y;
+    const dx = x - cx, dy = y - cy, d = Math.hypot(dx, dy);
+    if (d > R) continue;
+    const k = (1 - d / R) * Math.min(4, power), ux = dx / (d || 1), uy = dy / (d || 1);
+    const ivx = ux * k * 7 + vx * 0.4, ivy = uy * k * 7 + vy * 0.4 - k * 3, sev = k * 14;
+    if (c.alive) { if (sev > 4) killCiv(c, ivx, ivy, sev); }
+    else hitCorpse(c, ivx, ivy, sev, cx, cy);
+  }
+}
+function updateCivs() {
+  fighterBleed();
+  const loud = fighters.filter(f => f.state !== 'free' || Math.hypot(f.vx, f.vy) > 7);
+  for (const c of civs) {
+    if (c.alive) updateLivingCiv(c, loud); else updateRagdoll(c);
+  }
+  // blood drops: fall, soak into whatever they hit, smear onto walls they fly past
+  let soaked = false;
+  for (let k = blood.length - 1; k >= 0; k--) {
+    const b = blood[k];
+    b.vy = Math.min(b.vy + G * 0.8, 16); b.vx *= 0.99;
+    const nx = b.x + b.vx, ny = b.y + b.vy, gx = (nx / CELL) | 0, gy = (ny / CELL) | 0;
+    if (gx < 0 || gx >= GW || gy >= GH) { blood.splice(k, 1); continue; }
+    if (gy < 0) { b.x = nx; b.y = ny; continue; }
+    const i = gy * GW + gx;
+    if (water[i]) { blood.splice(k, 1); continue; }
+    if (grid[i]) {
+      const j = ((b.y / CELL) | 0) * GW + ((b.x / CELL) | 0);
+      for (const q of [i, i - GW, j]) if (q >= 0 && q < N && grid[q]) { stain[q] = Math.min(235, stain[q] + 70); paint(q); }
+      if (Math.random() < 0.5 && gx + 1 < GW && grid[i + 1]) { stain[i + 1] = Math.min(235, stain[i + 1] + 40); paint(i + 1); }
+      soaked = true; blood.splice(k, 1); continue;
+    }
+    if (back[i] && !prop[i] && Math.random() < 0.05) { stain[i] = Math.min(220, stain[i] + 80); paintDeco(i); decoDirty = true; blood.splice(k, 1); continue; }
+    b.x = nx; b.y = ny;
+  }
+  if (soaked) terrainDirty = true;
+}
+function updateLivingCiv(c, loud) {
+  // fear: a fight nearby sends everyone running away from it
+  let near = null, nd = 1e9;
+  for (const f of fighters) { const d = Math.hypot(f.x - c.x, f.y - c.y); if (d < nd) { nd = d; near = f; } }
+  if (near && nd < 380 && loud.length) { c.fear = Math.max(c.fear, 240); c.dir = c.x < near.x ? -1 : 1; }
+  if (c.fear > 0) c.fear--;
+  const run = c.fear > 0;
+  if (!run && --c.idleT <= 0) { c.idle = Math.random() < 0.35; if (!c.idle && Math.random() < 0.5) c.dir = -c.dir; c.idleT = rand(80, 420); }
+  // killed by anything big and fast
+  for (const f of fighters) {
+    if (Math.abs(f.x - c.x) > 26 || f.y < c.y - c.h - 4 || f.y - f.h > c.y + 2) continue;
+    const sp = Math.hypot(f.vx, f.vy), att = f.state === 'attack' || f.state === 'rush' || f.state === 'dash' || f.state === 'launched' || f.state === 'pursue';
+    if (sp > 10 || (att && sp > 4)) { killCiv(c, f.vx * 0.9, f.vy * 0.9 - 3, sp * 1.3); return; }
+  }
+  for (const p of projs) if (Math.abs(p.x - c.x) < (p.r || 10) + 12 && p.y > c.y - c.h - (p.r || 10) && p.y < c.y + (p.r || 10)) { killCiv(c, (p.vx || 0) * 0.6, (p.vy || 0) * 0.6 - 4, 30); return; }
+  for (const b of bodies) {
+    if (b.M < 6 || Math.abs(b.x - c.x) > b.rad + 12 || Math.abs(b.y - (c.y - c.h / 2)) > b.rad + c.h / 2 + 8) continue;
+    const sp = Math.hypot(b.vx, b.vy) + Math.abs(b.av) * b.rad;
+    if (sp < 2.2) continue;
+    const cos = Math.cos(b.a), sin = Math.sin(b.a);
+    for (const yy of [c.y - 6, c.y - c.h * 0.5, c.y - c.h + 6]) {
+      const li = bodyLocal(b, c.x, yy, cos, sin);
+      if (li >= 0 && b.data[li]) { killCiv(c, b.vx * 1.1, b.vy * 1.1, Math.sqrt(b.M) * sp * 0.25); return; }
+    }
+  }
+  if (solidPt(c.x, c.y - c.h * 0.55) && solidPt(c.x, c.y - c.h + 4)) { killCiv(c, 0, 0, 14); return; } // buried / crushed in place
+  // walking
+  const inWater = wetAt(c.x, c.y - c.h * 0.4);
+  const target = c.idle && !run ? 0 : c.dir * (run ? 3.2 : c.speed) * (inWater ? 0.4 : 1);
+  if (c.onGround || inWater) c.vx += (target - c.vx) * 0.2;
+  c.ph += Math.abs(c.vx) * 0.11;
+  if (inWater) { c.vy = c.vy * 0.85 + (wetAt(c.x, c.y - c.h * 0.8) ? -0.6 : 0.3); }
+  else c.vy = Math.min(c.vy + G, 22);
+  let nx = c.x + c.vx;
+  if (civBlocked(nx + Math.sign(c.vx) * 5, c.y, c.h)) {
+    let up = 1; while (up <= 3 && civBlocked(nx + Math.sign(c.vx) * 5, c.y - up * CELL, c.h)) up++;
+    if (up <= 3 && (c.onGround || inWater)) c.y -= up * CELL;
+    else { nx = c.x; c.vx = 0; if (!run || Math.random() < 0.02) c.dir = -c.dir; }
+  }
+  // calm people don't walk off ledges or into the lake
+  if (!run && c.onGround && !inWater) {
+    const ax = nx + c.dir * 10;
+    let drop = 0; while (drop < 10 && !solidPt(ax, c.y + 2 + drop * CELL)) drop++;
+    if (drop >= 10 || wetAt(ax, c.y + 2)) { c.dir = -c.dir; c.vx = 0; nx = c.x; }
+  }
+  c.x = clamp(nx, 16, WORLD_W - 16);
+  let ny = c.y + c.vy;
+  if (c.vy >= 0 && solidPt(c.x, ny)) {
+    if (c.vy > 17) { c.y = ny - 2; killCiv(c, c.vx, -c.vy * 0.2, c.vy * 1.2); return; } // a long fall
+    while (solidPt(c.x, ny - 1) && ny > c.y - 12) ny -= 1;
+    c.vy = 0; c.onGround = true;
+  } else {
+    if (c.vy < 0 && solidPt(c.x, ny - c.h)) { c.vy = 0; ny = c.y; }
+    c.onGround = solidPt(c.x, ny + 2);
+  }
+  c.y = ny;
+  if (c.y > WORLD_H) c.y = WORLD_H - 10;
+}
+function updateRagdoll(c) {
+  for (const bl of c.bleeds) if (bl.t > 0) { bl.t--; if (Math.random() < 0.35) { const p = c.pts[bl.i]; bleed(p.x, p.y, (p.x - p.px) * 0.5, (p.y - p.py) * 0.5 - 0.5, 1); } }
+  // a sleeping body wakes when the ground goes or something hits it
+  if (c.sleep > 60) {
+    if (frame % 20 === 0 && !solidPt(c.pts[2].x, c.pts[2].y + 6) && !solidPt(c.pts[8].x, c.pts[8].y + 4)) c.sleep = 0;
+    else { civHits(c); return; }
+  }
+  let moving = 0;
+  for (const p of c.pts) {
+    let vx = (p.x - p.px) * 0.99, vy = (p.y - p.py) * 0.99 + G;
+    if (wetAt(p.x, p.y)) { vx *= 0.9; vy = vy * 0.85 - G * 1.05; } // bodies float
+    vx = clamp(vx, -40, 40); vy = clamp(vy, -40, 40);
+    let nx = p.x + vx, ny = p.y + vy;
+    if (solidPt(nx, p.y)) { nx = p.x; vx *= -0.3; }
+    if (solidPt(nx, ny)) { ny = p.y; vy *= -0.25; vx *= 0.6; }
+    p.x = nx; p.y = ny; p.px = nx - vx; p.py = ny - vy;
+    moving = Math.max(moving, Math.abs(vx) + Math.abs(vy));
+  }
+  for (let it = 0; it < 3; it++) for (let k = 0; k < CIV_LINKS.length; k++) {
+    if (c.cut[k]) continue;
+    const a = c.pts[CIV_LINKS[k][0]], b = c.pts[CIV_LINKS[k][1]];
+    const dx = b.x - a.x, dy = b.y - a.y, d = Math.hypot(dx, dy) || 0.01, diff = (d - c.len[k]) / d * 0.5;
+    a.x += dx * diff; a.y += dy * diff; b.x -= dx * diff; b.y -= dy * diff;
+  }
+  c.sleep = moving < 0.9 ? c.sleep + 1 : 0;
+  if (c.pts[2].y > WORLD_H) for (const p of c.pts) { p.y = WORLD_H - 10; p.py = p.y; }
+  civHits(c);
+}
+// dead bodies still get knocked around by fighters and wreckage
+function civHits(c) {
+  const P = c.pts[2];
+  for (const f of fighters) {
+    const sp = Math.hypot(f.vx, f.vy);
+    if (sp > 4 && Math.abs(f.x - P.x) < 30 && P.y > f.y - f.h - 10 && P.y < f.y + 10) hitCorpse(c, f.vx * 0.8, f.vy * 0.8 - 2, sp, f.x, f.y - 30);
+  }
+  if (frame % 2) return;
+  for (const b of bodies) {
+    if (b.M < 6 || Math.abs(b.x - P.x) > b.rad + 10 || Math.abs(b.y - P.y) > b.rad + 10) continue;
+    const sp = Math.hypot(b.vx, b.vy) + Math.abs(b.av) * b.rad;
+    if (sp < 3) continue;
+    const li = bodyLocal(b, P.x, P.y, Math.cos(b.a), Math.sin(b.a));
+    if (li >= 0 && b.data[li]) { hitCorpse(c, b.vx, b.vy, Math.sqrt(b.M) * sp * 0.2, P.x, P.y); break; }
+  }
+}
+function drawCivBody(P, c, outline) {
+  const sc = c.h / 62, O = outline ? 2.6 : 0, cut = k => c.cut && c.cut[k];
+  const col = v => outline ? '#14111a' : `rgb(${v})`;
+  const seg = (a, b, w, v) => { ctx.strokeStyle = col(v); ctx.lineWidth = w * sc + O; ctx.beginPath(); ctx.moveTo(P[a][0], P[a][1]); ctx.lineTo(P[b][0], P[b][1]); ctx.stroke(); };
+  const sleeve = c.shirt, dark = v => v.split(',').map(n => Math.round(n * 0.78)).join(',');
+  // far arm and leg in a slightly darker shade, then the torso, then the near limbs
+  if (!cut(2)) { seg(1, 3, 4.6, dark(sleeve)); seg(3, 4, 3.8, dark(c.skin)); } else seg(3, 4, 3.8, dark(c.skin));
+  if (!cut(6)) { seg(2, 7, 6, dark(c.pants)); } seg(7, 8, 5.2, dark(c.pants));
+  // torso: shoulders a bit wider than the hips
+  const [nx, ny] = P[1], [hx, hy] = P[2], dx = nx - hx, dy = ny - hy, l = Math.hypot(dx, dy) || 1, px = -dy / l, py = dx / l;
+  const sw = 6.2 * sc + O / 2, hw = 5 * sc + O / 2;
+  ctx.fillStyle = col(c.shirt);
+  ctx.beginPath(); ctx.moveTo(nx + px * sw, ny + py * sw); ctx.lineTo(nx - px * sw, ny - py * sw); ctx.lineTo(hx - px * hw, hy - py * hw); ctx.lineTo(hx + px * hw, hy + py * hw); ctx.closePath(); ctx.fill();
+  if (!outline) { ctx.strokeStyle = `rgb(${c.pants})`; ctx.lineWidth = 2.4 * sc; ctx.beginPath(); ctx.moveTo(hx - px * hw, hy - py * hw); ctx.lineTo(hx + px * hw, hy + py * hw); ctx.stroke(); } // waistband
+  if (!cut(0)) seg(0, 1, 3.2, c.skin);
+  if (!cut(8)) { seg(2, 9, 6, c.pants); } seg(9, 10, 5.2, c.pants);
+  if (!cut(4)) { seg(1, 5, 4.6, sleeve); } seg(5, 6, 3.8, c.skin);
+  // shoes
+  for (const k of [8, 10]) { ctx.fillStyle = outline ? '#14111a' : '#2a2420'; ctx.beginPath(); ctx.arc(P[k][0], P[k][1], 2.8 * sc + O / 2, 0, 6.2832); ctx.fill(); }
+  // head
+  const hr = 6.6 * sc, [qx, qy] = P[0];
+  ctx.fillStyle = col(c.skin); ctx.beginPath(); ctx.arc(qx, qy, hr + O / 2, 0, 6.2832); ctx.fill();
+  if (!outline) { ctx.fillStyle = `rgb(${c.hair})`; ctx.beginPath(); ctx.arc(qx, qy - 0.6, hr, Math.PI * 1.02, Math.PI * 1.98); ctx.fill(); }
+}
+function drawCivs(z) {
+  const hw = VW / 2 / z + 80, hh = VH / 2 / z + 80;
+  ctx.save(); ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+  for (const c of civs) {
+    const P = c.alive ? civPose(c) : c.pts.map(p => [p.x, p.y]);
+    if (Math.abs(P[2][0] - cam.x) > hw + 200 || Math.abs(P[2][1] - cam.y) > hh + 200) continue;
+    drawCivBody(P, c, true); drawCivBody(P, c, false);
+    if (c.cut && SET.gore >= 0.5) { // stumps
+      ctx.fillStyle = 'rgb(150,14,20)';
+      for (let k = 0; k < CIV_LINKS.length; k++) if (c.cut[k]) for (const j of CIV_LINKS[k].slice(0, 2)) { ctx.beginPath(); ctx.arc(P[j][0], P[j][1], 2.8, 0, 6.2832); ctx.fill(); }
+    }
+  }
+  ctx.fillStyle = 'rgb(150,12,18)';
+  for (const b of blood) if (Math.abs(b.x - cam.x) < hw && Math.abs(b.y - cam.y) < hh) ctx.fillRect(b.x - b.r, b.y - b.r, b.r * 2, b.r * 2);
+  ctx.restore();
+}
+// ---------- fighters show the beating they've taken: bruises first, then cuts, then blood everywhere
+function drawWounds(f) {
+  const hurt = clamp(1 - f.hp / f.maxHp, 0, 1);
+  if (hurt < 0.15 || !f.joints) return;
+  const J = f.joints, gore = SET.gore >= 0.5, fc = f.facing;
+  const along = (a, b, t, off) => { const dx = b[0] - a[0], dy = b[1] - a[1], l = Math.hypot(dx, dy) || 1; return [a[0] + dx * t - dy / l * off * fc, a[1] + dy * t + dx / l * off * fc]; };
+  const blot = (p, r, col, rot = 0.4) => { ctx.fillStyle = col; ctx.beginPath(); ctx.ellipse(p[0], p[1], r, r * 0.72, rot, 0, 6.2832); ctx.fill(); };
+  const line = (a, b, w, col) => { ctx.strokeStyle = col; ctx.lineWidth = w; ctx.beginPath(); ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]); ctx.stroke(); };
+  const bruise = a => `rgba(84,36,84,${a})`, red = a => `rgba(150,8,16,${a})`;
+  const hd = J.head;
+  ctx.save(); ctx.lineCap = 'round';
+  // bruising
+  blot(along(J.hip, J.sh, 0.72, 4), 4, bruise(Math.min(0.55, (hurt - 0.15) * 2.5)));
+  if (hurt > 0.3) blot([hd[0] + fc * 2, hd[1] + 2.8], 2.8, bruise(0.6));
+  if (hurt > 0.35) blot(along(J.hip, J.sh, 0.32, -5), 4.5, bruise(0.5));
+  if (hurt > 0.45) blot(along(J.kF, J.fF, 0.35, 0), 3, bruise(0.55));
+  if (hurt > 0.55) blot([hd[0] + fc * 3.6, hd[1] - 1], 2.3, 'rgba(36,16,36,0.8)'); // black eye
+  if (gore) {
+    if (hurt > 0.4) { // split brow, blood running down the face
+      line([hd[0] - fc, hd[1] - 5], [hd[0] + fc * 4, hd[1] - 3.4], 1.6, red(0.95));
+      line([hd[0] + fc * 3, hd[1] - 3.5], [hd[0] + fc * 3.3, hd[1] + 2 + (hurt - 0.4) * 12], 1.5, red(0.85));
+    }
+    if (hurt > 0.5) { // gash across the chest, bleeding down
+      const p = along(J.hip, J.sh, 0.62, 2);
+      line([p[0] - 3.5, p[1] - 2], [p[0] + 3.5, p[1] + 2], 2.2, red(0.95));
+      line(p, [p[0] + 0.5, p[1] + 5 + (hurt - 0.5) * 26], 1.7, red(0.75));
+    }
+    if (hurt > 0.6) { blot(along(J.eF, J.hF, 0.5, 0), 2.5, red(0.85)); blot(along(J.kF, J.fF, 0.25, 0), 2.7, red(0.8)); blot([hd[0] - fc * 2, hd[1] + 3.5], 2.2, red(0.7)); }
+    if (hurt > 0.72) { blot(along(J.hip, J.sh, 0.2, 3), 5.5, red(0.55)); blot(along(J.hip, J.kB, 0.45, 0), 3.2, red(0.7)); blot(along(J.sh, J.eB, 0.5, 0), 3, red(0.8)); }
+    if (hurt > 0.85) { blot(along(J.hip, J.sh, 0.85, -3), 6, red(0.6)); blot([hd[0], hd[1] - 3], 4.5, red(0.55)); blot(along(J.kB, J.fB, 0.5, 0), 3, red(0.8)); }
+  }
+  ctx.restore();
+}
+// badly hurt fighters drip blood (more when they're moving fast)
+function fighterBleed() {
+  if (SET.gore < 0.5) return;
+  for (const f of fighters) {
+    const hurt = 1 - f.hp / f.maxHp;
+    if (hurt < 0.45 || f.hp <= 0 || !f.joints) continue;
+    const sp = Math.hypot(f.vx, f.vy);
+    if (Math.random() < (hurt - 0.45) * 0.3 * (1 + sp * 0.08)) {
+      const p = Math.random() < 0.5 ? f.joints.head : f.joints.sh;
+      bleed(p[0] + rand(-3, 3), p[1] + rand(0, 6), f.vx * 0.6, f.vy * 0.6, 1);
+    }
+  }
+}
 function spawnBoat() {
   if (!lakeInfo) return;
-  const L = 36, cx = Math.floor((lakeInfo.x0 + lakeInfo.x1) / 2 - L / 2), deck = lakeInfo.level - 3, cells = [], decos = [];
-  for (let x = 0; x < L; x++) { // hull, curving down to a keel
-    const t = x / (L - 1), d = 1 + Math.round(6 * Math.pow(Math.sin(Math.PI * t), 0.6));
-    for (let y = 0; y <= d; y++) cells.push([cx + x, deck + y, WOOD, (y === 0 ? 14 : y === d ? -24 : -6) + (rand(-6, 6) | 0)]);
+  const W = lakeInfo.x1 - lakeInfo.x0, deck = lakeInfo.level - 3;
+  // --- the cruiser: planked hull with a raised bow, deck cargo, a cabin you can see into, mast and sail
+  {
+    const L = 96, x0 = Math.floor(lakeInfo.x0 + W * 0.42 - L / 2), cells = [], decos = [];
+    const put = (x, y, m, sh) => cells.push([x0 + x, deck + y, m, sh | 0]);
+    const deco = (x, y, bk, pr, sh) => decos.push([x0 + x, deck + y, bk, pr, sh | 0]);
+    for (let x = 0; x < L; x++) {
+      const t = x / (L - 1), d = 1 + Math.round(9 * Math.pow(Math.sin(Math.PI * Math.min(1, t * 1.08)), 0.55));
+      const bow = x > L - 16 ? Math.round((x - (L - 16)) * 0.3) : 0; // bow sweeps up
+      for (let y = -bow; y <= d; y++) {
+        const stripe = y === 3 ? -34 : y === 4 ? 8 : 0;        // painted waterline band
+        put(x, y, WOOD, (y <= 0 ? 16 : y === d ? -26 : (y % 2 ? -8 : 2)) + stripe + (rand(-5, 5) | 0));
+      }
+    }
+    for (let x = 3; x < L - 16; x++) if (x % 7 === 0) for (let y = -4; y < 0; y++) put(x, y, METAL, -6); // railing posts
+    for (let x = 3; x < L - 16; x++) if (x < 26 || x > 60) put(x, -4, METAL, 6);                         // top rail
+    for (const [bx, w, h] of [[6, 7, 7], [13, 6, 5], [8, 5, 4]]) {                                      // stacked crates
+      const by = bx === 8 ? -12 : -1;
+      for (let y = by - h + 1; y <= by; y++) for (let x = bx; x < bx + w; x++) {
+        const edge = x === bx || x === bx + w - 1 || y === by || y === by - h + 1;
+        put(x, y, WOOD, edge ? -20 : (x + y) % 3 === 0 ? -2 : 10);
+      }
+    }
+    const cx0 = 30, cx1 = 58, ctop = -15;                                                                  // the cabin
+    for (let y = ctop; y < 0; y++) for (let x = cx0; x <= cx1; x++) {
+      if (y === ctop) put(x, y, WOOD, -18);
+      else if (x === cx0 || x === cx1) put(x, y, WOOD, -10);
+      else if (y >= -11 && y <= -7 && ((x >= 34 && x <= 39) || (x >= 46 && x <= 52))) put(x, y, GLASS, 0);
+      else deco(x, y, 2, 0, -8);
+    }
+    for (let x = cx0 - 2; x <= cx1 + 2; x++) put(x, ctop - 1, WOOD, -28);                                 // roof overhang
+    for (let y = -3; y < 0; y++) for (let x = 41; x < 45; x++) deco(x, y, 2, D_WOOD_D, 0);               // table
+    deco(42, -4, 2, D_LAMP, 0); deco(55, -2, 2, D_RED, 0); deco(55, -3, 2, D_RED, 0); deco(54, -2, 2, D_RED, 0); // lamp, seat
+    for (const [lx, ly] of [[33, -4], [34, -5], [35, -4], [34, -3]]) deco(lx, ly, 2, D_RED, 0);           // life ring
+    for (let y = -44; y < 0; y++) { put(70, y, WOOD, -14); if (y > -40) put(71, y, WOOD, -4); }           // mast
+    for (let x = 64; x < 88; x++) put(x, -8, WOOD, -20);                                                   // boom
+    for (let y = -40; y < -8; y++) for (let x = 72; x < 72 + Math.min(16, Math.round((y + 41) * 0.5)); x++) deco(x, y, 0, D_PAPER, 0); // sail
+    for (let y = -44; y < -40; y++) for (let x = 72; x < 78; x++) deco(x, y, 0, D_RED, 0);               // pennant
+    const b = makeBodyCells(cells, 0, 0, 0, 0, decos);
+    b.cd = 0; b.isBoat = true;
   }
-  for (let y = -7; y < 0; y++) for (let x = 9; x < 20; x++) { // cabin with a window
-    const wall = x === 9 || x === 19 || y === -7;
-    if (wall) cells.push([cx + x, deck + y, WOOD, -10]);
-    else if (y >= -5 && y <= -3 && x >= 12 && x <= 16) cells.push([cx + x, deck + y, GLASS, 0]);
-    else decos.push([cx + x, deck + y, 1, 0, -10]);
+  // --- a little rowboat further out
+  {
+    const L = 26, x0 = Math.floor(lakeInfo.x0 + W * 0.78 - L / 2), cells = [];
+    for (let x = 0; x < L; x++) {
+      const t = x / (L - 1), d = 1 + Math.round(3 * Math.pow(Math.sin(Math.PI * t), 0.5)), lip = x < 2 || x > L - 3 ? -1 : 0;
+      for (let y = lip; y <= d; y++) cells.push([x0 + x, deck + 1 + y, WOOD, (y <= lip ? 14 : y === d ? -24 : -4) + (rand(-5, 5) | 0)]);
+    }
+    for (let x = 9; x < 17; x++) cells.push([x0 + x, deck, WOOD, 20]); // bench
+    for (let k = 0; k < 9; k++) cells.push([x0 + 5 + k, deck - 2 - Math.round(k * 0.45), WOOD, -12]); // an oar
+    const b = makeBodyCells(cells, 0, 0, 0, 0, null);
+    b.cd = 0; b.isBoat = true;
   }
-  for (let y = -22; y < 0; y++) cells.push([cx + 26, deck + y, WOOD, -16]); // mast
-  for (let y = -20; y < -6; y++) for (let x = 27; x < 27 + Math.round((y + 21) * 0.55); x++) decos.push([cx + x, deck + y, 0, D_PAPER, 0]); // sail
-  const b = makeBodyCells(cells, 0, 0, 0, 0, decos);
-  b.cd = 0; b.isBoat = true;
 }
 // water holds things up: wood floats (and rights itself), stone sinks slowly
 function buoyancy(b) {
@@ -1483,11 +1998,12 @@ function impactVel(nx, ny, out, dvx, dvy, k) {
 // Blast a roughly circular hole. The core is pulverized into dust/particles, the outer ring breaks
 // into rigid chunks, surrounding material is weakened and cracked, furniture is wrecked.
 const wreck = { x0: 1e9, x1: -1e9, y0: 1e9, y1: -1e9, n: 0 };
-const blankStats = () => ({ collapses: 0, cells: 0, planes: 0, slams: 0, hit: { v: 0, who: -1 }, alt: { v: 0, who: -1 }, speed: { v: 0, who: -1 }, combo: { v: 0, who: -1 } });
+const blankStats = () => ({ civs: 0, collapses: 0, cells: 0, planes: 0, slams: 0, hit: { v: 0, who: -1 }, alt: { v: 0, who: -1 }, speed: { v: 0, who: -1 }, combo: { v: 0, who: -1 } });
 let roundStats = blankStats();
 const best = (rec, v, who) => { if (v > rec.v) { rec.v = v; rec.who = who; } };
 function carve(cx, cy, r, power, o = {}) {
   r *= 0.55 + 0.45 * SET.destruction; power *= SET.destruction; // settings
+  if (power >= 1 && civs.length) civBlast(cx, cy, r, power, o.vx || 0, o.vy || 0);
   const gx0 = Math.max(0, Math.floor((cx - r * 1.25) / CELL)), gx1 = Math.min(GW - 1, Math.floor((cx + r * 1.25) / CELL));
   const gy0 = Math.max(0, Math.floor((cy - r * 1.25) / CELL)), gy1 = Math.min(GH - 1, Math.floor((cy + r * 1.25) / CELL));
   const dvx = o.vx || 0, dvy = o.vy || 0, deb = o.debris == null ? 0.25 : o.debris, out = o.out == null ? 4 : o.out;
@@ -1513,7 +2029,7 @@ function carve(cx, cy, r, power, o = {}) {
     if (d < 1 && (prop[i] || (back[i] && power * (1.3 - d * 0.5) >= 0.5))) {
       const c = prop[i] || back[i];
       if (prop[i]) { prop[i] = 0; if (Math.random() < 0.55) { const v = impactVel(nx, ny, out, dvx, dvy, 0.8); spawnDecoDebris(x * CELL + 2, y * CELL + 2, c, v[0], v[1]); } }
-      else if (d < 0.85) { back[i] = 0; if (Math.random() < 0.12) spawnDecoDebris(x * CELL + 2, y * CELL + 2, c, nx * out * 0.5 + dvx * 0.4, ny * out * 0.5 + dvy * 0.4); }
+      else if (d < 0.85) { ruinBack(i, power * (1.3 - d * 0.5)); if (Math.random() < 0.12) spawnDecoDebris(x * CELL + 2, y * CELL + 2, c, nx * out * 0.5 + dvx * 0.4, ny * out * 0.5 + dvy * 0.4); }
       paintDeco(i); deco++;
     }
     if (!m) continue;
@@ -1719,7 +2235,8 @@ function smashDeco(x0, y0, x1, y1, vx, vy, backToo) {
       prop[i] = 0; paintDeco(i); n++;
     } else if (backToo && back[i]) {
       if (Math.random() < 0.15) spawnDecoDebris(x * CELL + 2, y * CELL + 2, back[i], vx * 0.5 + rand(-2, 2), vy * 0.5 - rand(0, 2));
-      back[i] = 0; paintDeco(i); n++;
+      if (back[i] === D_RUIN) continue;
+      ruinBack(i, 0); paintDeco(i); n++;
     }
   }
   if (n) { decoDirty = true; if (n > 6) { Sfx.tick(); addShake(1.5); } }
@@ -1951,6 +2468,12 @@ const Sfx = (() => {
     setVolume(v) { if (master) master.gain.value = 0.8 * v; },
     getK() { return K; }, setK(k) { K = k; },
     // a heavy chunk landing: a deep, soft thud (not a full explosion)
+    splat(p = 0.5) {
+      if (!ok('splat', 60)) return;
+      nz(0.12 + 0.1 * p, 0.35 + 0.3 * p, 'bandpass', 900, 260, 1.4, { drive: 0.8 });
+      osc('sine', 120, 45, 0.12, 0.3 + 0.3 * p, { drive: 0.6 });
+      grains(4 + 6 * p, 0.12, 0.2, 300, 1600);
+    },
     thud(p) {
       if (!ok('thud', 110)) return;
       osc('sine', 95, 34, 0.25 + 0.3 * p, 0.55 + 0.25 * p, { drive: 0.7, sweep: 0.2, atk: 0.006 });
@@ -3938,6 +4461,7 @@ function applyHit(a, o, h, hx, hy) {
   o.hitCount++;
   const dm = h.dmg * scale;
   o.hp -= dm; o.flashT = 5;
+  if (dm > 20) bleed(hx, hy, (o.x > a.x ? 1 : -1) * 3, -2, Math.round(Math.min(40, dm * 0.12)));
   a.hitGlow = 16; o.hurtGlow = 16; a.hurtGlow = 0;
   a.energy = Math.min(100, a.energy + dm * 0.06);
   o.energy = Math.min(100, o.energy + dm * 0.09);
@@ -3972,6 +4496,7 @@ function hurtEnv(f, d) {
   d *= SET.envDamage;
   if (f.ko || d <= 0) return;
   f.hp -= d; f.flashT = 3;
+  if (d > 25) bleed(f.x, f.y - 35, f.vx * 0.3, -2, Math.round(Math.min(25, d * 0.2)));
   if (f.hp <= 0) {
     f.hp = 0; doKO(other(f), f);
     if (f.state !== 'launched') { f.state = 'launched'; f.t = 0; f.vy = -8; if (!f.rag) ragInit(f, 0, -8); }
@@ -4286,7 +4811,7 @@ function chargeFx(f) {
 // through it. Explosions spray it into droplets, which rain back down and pool again.
 const water = new Uint8Array(N), wdir = new Int8Array(N), wseen = new Uint32Array(N);
 let waterList = [], wStamp = 0;
-const MAX_WATER = 26000;
+const MAX_WATER = 48000;
 const wstill = new Uint8Array(N);
 let waterCount = 0;
 function wakeAround(i) {
@@ -4874,7 +5399,9 @@ const ELEM_BLAST = {
 function explode(p) {
   const E = ELEM_BLAST[p.elem] || ELEM_BLAST.null, c = p.c, R = (30 + 140 * c) * E.rad * (p.rMul || 1);
   for (const b of bodies.slice()) {
-    if (b.M <= 0 || b.isBoat || Math.hypot(b.x - p.x, b.y - p.y) > R + b.rad) continue;
+    if (b.M <= 0 || Math.hypot(b.x - p.x, b.y - p.y) > R + b.rad) continue;
+    if ((b.isBoat || b.boatPiece) && c > 0.3 && b.M > 120) breakBoat(b, p.x, p.y, 6 + 10 * c);
+    if (b.M <= 0) continue;
     crumbleBody(b, p.x, p.y, R * 0.7, p.vx * 0.2, -3);
     const d = Math.hypot(b.x - p.x, b.y - p.y) || 1, k = (6 + 10 * c) / Math.sqrt(Math.max(1, b.M / 150));
     b.vx += (b.x - p.x) / d * k; b.vy += (b.y - p.y) / d * k - 1; b.av += rand(-0.03, 0.03); b.rest = 0;
@@ -5137,7 +5664,9 @@ let frame = 0;
 const cam = { x: WORLD_W / 2, y: WORLD_H * 0.6, z: 1 };
 
 function stopHums() { for (const f of fighters) if (f.hum) { Sfx.humStop(f.hum); f.hum = null; } }
+function nextRound() { if (!game.awaitNext) return; game.awaitNext = false; game.round++; newRound(); }
 function newRound() {
+  game.awaitNext = false;
   roundStats = blankStats();
   wreck.x0 = wreck.y0 = 1e9; wreck.x1 = wreck.y1 = -1e9; wreck.n = 0;
   stopHums();
@@ -5154,6 +5683,7 @@ function newRound() {
   for (const f of fighters) if (bodySolid(f)) clearBody(f);
   ais = [new AI(0), new AI(1)];
   spawnBoat();
+  spawnCivs();
   game.roundState = game.mode !== 'play' ? 'fight' : 'intro';
   game.t = 0; game.koT = 0; game.victoryShown = false; game.victoryT = 0;
   hitstop = 0; slowmo = 0; shake = 0;
@@ -5182,12 +5712,13 @@ function updateRound() {
       game.victoryShown = true; game.victoryT = 0;
       if (W.state === 'free' && W.onGround) { W.state = 'victory'; W.t = 0; }
     }
-    if (game.victoryShown && ++game.victoryT > 150) {
+    if (game.victoryShown && ++game.victoryT > 150 && !game.awaitNext) {
       if (game.mode !== 'play') { newRound(); return; }
       game.wins[W.idx]++;
       if (game.wins[W.idx] >= 2) { game.roundState = 'over'; game.overWinner = W.idx; }
-      else { game.round++; newRound(); }
+      else { game.awaitNext = true; game.waitT = 0; }
     }
+    if (game.awaitNext && ++game.waitT > 40 && fighters.some(f => !isAI(f) && f.inp.jump && !(f.prev && f.prev.jump))) nextRound();
   }
 }
 function onKey(code) {
@@ -5206,6 +5737,7 @@ function onKey(code) {
     else if (code === 'Escape') { if (sel.step === 1) sel.step = 0; else { game.mode = 'title'; newRound(); } }
     return;
   }
+  if (game.awaitNext && !paused && (code === 'Enter' || code === 'Space')) { nextRound(); return; }
   if (game.roundState === 'over') {
     if (code === 'Enter') startMatch(game.vsCPU);
     else if (code === 'Escape') { game.mode = 'title'; newRound(); }
@@ -5230,6 +5762,8 @@ function tick() {
   }
   for (const f of fighters) { f.prev = f.inp; f.inp = getInput(f.idx); }
   latch.clear();
+  updateLakeLife();
+  updateCivs();
   for (const f of fighters) boostFx(f);
   for (const f of fighters) updateFighter(f, other(f));
   beamClash();
@@ -5624,6 +6158,7 @@ function drawFighter(f) {
     ctx.globalAlpha = a0; WIDEN = 4; drawJoints(f.joints, f.skin, f.facing, '#0a0910', false);
     WIDEN = 0; }
   drawJoints(f.joints, f.skin, f.facing, f.flashT > 0 ? '#ffffff' : null, f.state === 'charge' || f.state === 'bcharge' || f.state === 'victory');
+  if (!(f.flashT > 0)) drawWounds(f);
   ctx.restore();
   if (f.chainT > 0 && f.chain >= 2) { // fists glow hotter as a combo builds
     ctx.globalCompositeOperation = 'lighter';
@@ -5969,12 +6504,14 @@ function render() {
   ctx.drawImage(dCanvas, 0, 0, WORLD_W, WORLD_H);
   if (terrainDirty) { if (tDY1 >= tDY0) tctx.putImageData(tImg, 0, 0, 0, tDY0, GW, tDY1 - tDY0 + 1); else tctx.putImageData(tImg, 0, 0); terrainDirty = false; tDY0 = 1e9; tDY1 = -1; }
   ctx.drawImage(tCanvas, 0, 0, WORLD_W, WORLD_H);
+  drawLakeLife(z);
   for (const b of bodies) {
     ctx.save(); ctx.translate(b.x, b.y); ctx.rotate(b.a);
     ctx.drawImage(b.cv, -b.ox, -b.oy, b.w * CELL, b.h * CELL);
     ctx.restore();
   }
   for (const p of projs) if (p.kind === 'boulder') drawBoulder(p);
+  drawCivs(z);
   drawParticlesNormal();
   for (const f of fighters) drawTrail(f);
   for (const f of fighters) if (f.boostVis > 0.02) {
@@ -6113,13 +6650,14 @@ function drawWreckReport(y0) {
     ['Buildings toppled', String(roundStats.collapses), null],
     ['City destroyed', Math.round(roundStats.cells * 0.035).toLocaleString() + ' tonnes', null],
     ['Aircraft downed', String(roundStats.planes), null],
+    ['Civilians lost', String(roundStats.civs), null],
     ['Slams', String(roundStats.slams), null],
     ['Biggest hit', Math.round(roundStats.hit.v) + ' dmg', roundStats.hit],
     ['Longest combo', roundStats.combo.v + ' hits', roundStats.combo],
     ['Highest altitude', Math.round(roundStats.alt.v * PX_TO_M) + ' m', roundStats.alt],
     ['Top speed', Math.round(roundStats.speed.v * 60 * PX_TO_M * 3.6).toLocaleString() + ' km/h', roundStats.speed],
   ];
-  const w = 560, lh = 26, h = rows.length * lh + 54, x = VW / 2 - w / 2;
+  const w = 560, lh = clamp((VH - y0 - 70) / rows.length, 17, 26), h = rows.length * lh + 54, x = VW / 2 - w / 2;
   ctx.save(); ctx.globalAlpha = t;
   ctx.fillStyle = 'rgba(8,6,16,0.72)'; ctx.fillRect(x, y0, w, h);
   ctx.strokeStyle = 'rgba(255,200,120,0.6)'; ctx.lineWidth = 2; ctx.strokeRect(x, y0, w, h);
@@ -6171,6 +6709,11 @@ function drawRoundText() {
     const s = 1 + Math.max(0, 20 - game.koT) * 0.1;
     txt('K.O.', VW / 2 + rand(-1, 1) * shake, VH * 0.38, 130 * s, '#ff3a3a');
     if (game.victoryShown) { const W = fighters.find(f => !f.ko); txt(`${W.skin.name} WINS THE ROUND`, VW / 2, VH * 0.52, 34, `rgb(${W.skin.aura})`); drawWreckReport(VH * 0.58); }
+    if (game.awaitNext) {
+      const bw = 260, bx = VW - bw - 30, by = VH - 110;
+      button('NEXT ROUND', bx, by, bw, 60, nextRound, '255,207,58');
+      txt('ENTER / SPACE', bx + bw / 2, by + 80, 14, '#bbb', 'center', false);
+    }
   } else if (game.roundState === 'over') {
     const W = fighters[game.overWinner];
     txt(`${W.skin.name} WINS!`, VW / 2, VH * 0.34, 96, `rgb(${W.skin.aura})`);
@@ -6282,6 +6825,12 @@ function drawTitle() {
 const UPDATES = {
   date: 'Nov 30, 2026',
   changes: [
+    'Fighters get visibly bruised and bloodied as they lose health',
+    'Rounds wait for you: read the wreckage report, then hit NEXT ROUND (Enter / Space)',
+    'Civilians! They walk the streets and offices, panic when you fight nearby, and die horribly by accident (blood & gore can be turned off in Settings)',
+    'A much bigger lake with a wooden cruiser and a rowboat to smash apart, plus seaweed, rocks and fish',
+    'Wider map: more city',
+    'Wrecked buildings keep their insides: falling floors take their rooms with them, smashed walls show the ruined concrete behind',
     'New main menu, and a full controls screen (H) with Player 2 keys',
     'Hold W to keep jumping, no more mashing',
     'Walls: hold into a wall to cling to it, hold into it + W to run up it',
