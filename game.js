@@ -26,7 +26,7 @@ const SETTINGS_DEF = [
   { sec: 'GENERAL', k: 'boostToggle', label: 'Boost (Shift)', min: 0, max: 1, step: 1, def: 1, fmt: v => v < 0.5 ? 'Hold' : 'Tap to toggle' },
   { sec: 'GENERAL', k: 'camFollow', label: 'Camera', min: 0, max: 1, step: 1, def: 0, fmt: v => v < 0.5 ? 'Both fighters' : 'Follow me' },
   { sec: 'GENERAL', k: 'cpu', label: 'CPU difficulty', min: 0.3, max: 1.7, step: 0.05, def: 1, fmt: v => v < 0.6 ? 'Easy' : v < 1.15 ? 'Normal' : v < 1.5 ? 'Hard' : 'Brutal' },
-  { sec: 'GENERAL', k: 'civs', label: 'Civilians', min: 0, max: 80, step: 5, def: 40, fmt: v => v < 1 ? 'None' : String(Math.round(v)) },
+  { sec: 'GENERAL', k: 'civs', label: 'Civilians', min: 0, max: 100, step: 5, def: 50, fmt: v => v < 1 ? 'None' : String(Math.round(v)) },
   { sec: 'GENERAL', k: 'gore', label: 'Blood & gore', min: 0, max: 1, step: 1, def: 1, fmt: v => v < 0.5 ? 'Off' : 'On' },
   { sec: 'GENERAL', k: 'music', label: 'Music', min: 0, max: 1.4, step: 0.05, def: 0.7, fmt: v => v < 0.01 ? 'Off' : pct(v) },
   { sec: 'GENERAL', k: 'volume', label: 'Volume', min: 0, max: 2, step: 0.05, def: 1, fmt: v => v < 0.01 ? 'Muted' : pct(v) }
@@ -40,11 +40,12 @@ try {
   if ((saved._v || 1) < 5) delete saved.health; // v5: 6000 health by default
   if ((saved._v || 1) < 6 && typeof saved.integrity === 'number') saved.integrity /= 1.4; // v6: building strength rebased (same strength, now reads 100%)
   if ((saved._v || 1) < 7) { delete saved.integrity; delete saved.slowmo; delete saved.hitstop; } // v7: new tuned defaults for these
+  if ((saved._v || 1) < 8) { delete saved.integrity; delete saved.speed; delete saved.civs; } // v8: building strength / game speed / civilians tuned
   for (const d of SETTINGS_DEF) if (typeof saved[d.k] === 'number') SET[d.k] = Math.min(d.max, Math.max(d.min, saved[d.k]));
 } catch (e) { /* no storage available */ }
 // what each slider's 100% actually means (the tuned defaults; the sliders scale from there)
-const DESTRUCTION_BASE = 0.9, ENV_DAMAGE_BASE = 0.9, KNOCKBACK_BASE = 3, MOMENTUM_BASE = 3, INTEGRITY_BASE = 1.96, SLOWMO_BASE = 0.75, HITSTOP_BASE = 0.75;
-function saveSettings() { try { localStorage.setItem('cataclysm-settings', JSON.stringify(Object.assign({ _v: 7 }, SET))); } catch (e) { } }
+const DESTRUCTION_BASE = 0.9, ENV_DAMAGE_BASE = 0.9, KNOCKBACK_BASE = 3, MOMENTUM_BASE = 3, INTEGRITY_BASE = 1.47, SPEED_BASE = 0.9, SLOWMO_BASE = 0.75, HITSTOP_BASE = 0.75;
+function saveSettings() { try { localStorage.setItem('cataclysm-settings', JSON.stringify(Object.assign({ _v: 8 }, SET))); } catch (e) { } }
 
 // --------------------------------------------------------------- canvas
 const canvas = document.getElementById('game');
@@ -8729,6 +8730,7 @@ const UPDATES = [
     'Big hits spray blood along the blow and splatter the wall or floor behind the victim, with drips running down',
     'Badly hurt fighters bleed sooner and harder; near death the wound pulses out in spurts',
     'Free cam after a K.O.: press C, then WASD / arrows to fly, Q / E or the mouse wheel to zoom, drag to pan',
+    'New defaults from the best-feeling setup so far: softer buildings, slightly slower game speed, 50 civilians (all reading 100% / centred)',
   ] },
   { date: 'Nov 30, 2026', title: 'Colliding debris & fair fights', changes: [
     'Falling chunks, rubble, cars and wrecks now crash into each other, stack up and shove each other instead of passing through',
@@ -8991,7 +8993,7 @@ function loop(now) {
   }
   if (replay) { drawReplay(); requestAnimationFrame(loop); return; }
   if (game.mode === 'play' && game.roundState === 'ko' && game.koT >= 50 && !game.replayed) { game.replayed = true; if (rpStart()) { requestAnimationFrame(loop); return; } }
-  acc += dt * scale * SET.speed;
+  acc += dt * scale * (SET.speed * SPEED_BASE);
   let n = 0;
   while (acc >= STEP && n < 4) { acc -= STEP; tick(); n++; }
   if (n >= 4) acc = 0;
