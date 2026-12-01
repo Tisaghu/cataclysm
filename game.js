@@ -1769,7 +1769,58 @@ const civBlocked = (x, y, h) => { for (let yy = y - 6; yy > y - h + 4; yy -= 8) 
 function civAlarm(x, y, r) { for (const c of civs) if (c.alive && Math.abs(c.x - x) < r && Math.abs(c.y - y) < r) { c.fear = Math.max(c.fear, 360); c.dir = c.x < x ? -1 : 1; } }
 function bleed(x, y, vx, vy, n) {
   if (SET.gore < 0.5) return;
-  for (let k = 0; k < n && blood.length < 1600; k++) blood.push({ x, y, vx: vx + rand(-3, 3), vy: vy + rand(-4, 1.5), r: Math.random() < 0.2 ? 2 : 1 });
+  for (let k = 0; k < n && blood.length < 2600; k++) blood.push({ x, y, vx: vx + rand(-3, 3), vy: vy + rand(-4, 1.5), r: Math.random() < 0.2 ? 2 : 1 });
+}
+// a big hit: blood sprays out of the victim along the blow in a cone, a fine red mist hangs for a moment,
+// and whatever wall or floor is right behind them gets splattered
+function bloodSpray(x, y, dx, dy, power) {
+  if (SET.gore < 0.5) return;
+  const l = Math.hypot(dx, dy) || 1; dx /= l; dy /= l;
+  const n = Math.round(clamp(power * 0.18, 6, 110)), sp = clamp(3 + power * 0.012, 4, 16);
+  for (let k = 0; k < n && blood.length < 2600; k++) {
+    const a = rand(-0.55, 0.55), v = sp * rand(0.35, 1.15), c = Math.cos(a), sn = Math.sin(a);
+    const ux = dx * c - dy * sn, uy = dx * sn + dy * c;
+    blood.push({ x: x + rand(-4, 4), y: y + rand(-4, 4), vx: ux * v, vy: uy * v - rand(0, 2), r: Math.random() < 0.3 ? 2 : 1 });
+  }
+  for (let k = 0; k < Math.min(8, 2 + power / 120); k++) addDust(x + rand(-6, 6), y + rand(-6, 6), dx * rand(1, 3) + rand(-1, 1), dy * rand(1, 3) + rand(-1, 0.5), rand(6, 14), rand(18, 34), '140,10,16');
+  splatter(x, y, dx, dy, power);
+}
+// cast along the blow: the first wall / floor (or back wall) within reach gets a splash pattern
+function splatter(x, y, dx, dy, power) {
+  const reach = clamp(10 + power * 0.06, 12, 60); // cells
+  for (let d = 2; d < reach; d++) {
+    const gx = WX(Math.floor((x + dx * d * CELL) / CELL)), gy = Math.floor((y + dy * d * CELL) / CELL);
+    if (gy < 0 || gy >= GH) return;
+    const i = gy * GW + gx;
+    if (grid[i] || (back[i] && d > 4 && !prop[i])) {
+      const R = clamp(2 + power / 90, 2, 7) * (1 - d / reach * 0.5), solid = !!grid[i];
+      for (let k = 0; k < R * R * 3; k++) {
+        const a = Math.random() * 6.283, r = R * Math.sqrt(Math.random()) * (Math.random() < 0.15 ? 1.8 : 1); // a blob with flung droplets
+        const qx = WX(gx + Math.round(Math.cos(a) * r - dx * (solid ? 1 : 0))), qy = gy + Math.round(Math.sin(a) * r - dy * (solid ? 1 : 0));
+        if (qy < 0 || qy >= GH) continue;
+        const q = qy * GW + qx, add = 70 + (r < R * 0.6 ? 90 : 0);
+        if (grid[q]) { stain[q] = Math.min(235, stain[q] + add); paint(q); terrainDirty = true; }
+        else if (back[q] && !prop[q]) { stain[q] = Math.min(225, stain[q] + add); paintDeco(q); decoDirty = true; }
+      }
+      // runs: a few drips crawl down from the splash
+      if (solid || back[i]) for (let k = 0; k < Math.min(5, 1 + power / 150); k++) drips.push({ x: gx + Math.round(rand(-R, R)), y: gy, n: Math.round(rand(3, 6 + power / 60)), t: Math.round(rand(0, 20)) });
+      return;
+    }
+  }
+}
+let drips = [];
+function updateDrips() {
+  for (let k = drips.length - 1; k >= 0; k--) {
+    const d = drips[k];
+    if (d.t-- > 0) continue;
+    d.t = 4;
+    d.y++; d.n--;
+    const x = WX(d.x), i = d.y * GW + x;
+    if (d.n <= 0 || d.y >= GH) { drips.splice(k, 1); continue; }
+    if (grid[i]) { stain[i] = Math.min(235, stain[i] + 60); paint(i); terrainDirty = true; }
+    else if (back[i] && !prop[i]) { stain[i] = Math.min(225, stain[i] + 70); paintDeco(i); decoDirty = true; }
+    else { drips.splice(k, 1); bleed(x * CELL + 2, d.y * CELL, 0, 0.5, 1); }
+  }
 }
 // turn a living civilian into a ragdoll; sev decides how violently (and whether limbs come off)
 function killCiv(c, vx, vy, sev) {
@@ -1826,6 +1877,7 @@ function civBlast(cx, cy, r, power, vx, vy) {
 }
 function updateCivs() {
   fighterBleed();
+  updateDrips();
   const loud = fighters.filter(f => f.state !== 'free' || Math.hypot(f.vx, f.vy) > 7);
   for (const c of civs) {
     if (c.alive) updateLivingCiv(c, loud); else updateRagdoll(c);
@@ -1843,6 +1895,7 @@ function updateCivs() {
     if (grid[i]) {
       const j = ((b.y / CELL) | 0) * GW + WX((b.x / CELL) | 0);
       for (const q of [i, i - GW, j]) if (q >= 0 && q < N && grid[q]) { stain[q] = Math.min(235, stain[q] + 70); paint(q); }
+      if (b.r > 1 && Math.abs(b.vx) + Math.abs(b.vy) > 9) for (const q of [i - 1, i + 1, i - GW - 1, i - GW + 1]) if (q >= 0 && q < N && grid[q]) { stain[q] = Math.min(235, stain[q] + 45); paint(q); }
       if (Math.random() < 0.5 && gx + 1 < GW && grid[i + 1]) { stain[i + 1] = Math.min(235, stain[i + 1] + 40); paint(i + 1); }
       soaked = true; blood.splice(k, 1); continue;
     }
@@ -2050,11 +2103,17 @@ function fighterBleed() {
   if (SET.gore < 0.5) return;
   for (const f of fighters) {
     const hurt = 1 - f.hp / f.maxHp;
-    if (hurt < 0.45 || f.hp <= 0 || !f.joints) continue;
+    if (hurt < 0.35 || f.hp <= 0 || !f.joints) continue;
     const sp = Math.hypot(f.vx, f.vy);
-    if (Math.random() < (hurt - 0.45) * 0.3 * (1 + sp * 0.08)) {
+    if (Math.random() < (hurt - 0.35) * 0.55 * (1 + sp * 0.08)) {
       const p = Math.random() < 0.5 ? f.joints.head : f.joints.sh;
-      bleed(p[0] + rand(-3, 3), p[1] + rand(0, 6), f.vx * 0.6, f.vy * 0.6, 1);
+      bleed(p[0] + rand(-3, 3), p[1] + rand(0, 6), f.vx * 0.6, f.vy * 0.6, 1 + (hurt > 0.6 && Math.random() < 0.4 ? 1 : 0));
+    }
+    // nearly dead: the wound pulses out in spurts
+    if (hurt > 0.7 && (f.spurtT = (f.spurtT || 0) - 1) <= 0) {
+      f.spurtT = Math.round(rand(26, 60) * (1.3 - hurt * 0.5));
+      const p = f.joints.sh, dir = Math.random() < 0.5 ? -1 : 1;
+      for (let k = 0; k < 3 + Math.round(hurt * 6) && blood.length < 2600; k++) blood.push({ x: p[0], y: p[1] + 4, vx: f.vx * 0.6 + dir * rand(1.5, 4), vy: f.vy * 0.6 - rand(1.5, 4.5), r: Math.random() < 0.4 ? 2 : 1 });
     }
   }
 }
@@ -3863,6 +3922,7 @@ canvas.addEventListener('mousedown', e => {
   mouse.active = true; mouse.sx = e.clientX; mouse.sy = e.clientY;
   Sfx.init();
   if (replay) { rpEnd(); e.preventDefault(); return; }
+  if (freeCam && e.button === 0) { mouse.l = true; e.preventDefault(); return; } // free cam: drag to pan
   if (e.button === 0 && clickButtons(e.clientX, e.clientY)) { e.preventDefault(); return; } // menu buttons
   if (settingsOpen) { // settings screen eats all clicks
     const s = e.button === 0 ? sliderAt(e.clientX, e.clientY) : null;
@@ -5690,7 +5750,8 @@ function applyHit(a, o, h, hx, hy) {
   const dm = h.dmg * scale;
   o.hp -= dm; o.flashT = 5; musicHeat += dm / 350;
   for (const [q, k] of [[a, dm / 22], [o, dm / 32]]) if (!q.ultUsed) { const was = q.ult || 0; q.ult = Math.min(100, was + k); if (was < 100 && q.ult >= 100) ultReadyFx(q); } // the ultimate meter
-  if (dm > 20) bleed(hx, hy, (o.x > a.x ? 1 : -1) * 3, -2, Math.round(Math.min(40, dm * 0.12)));
+  if (dm > 20) bleed(hx, hy, (o.x > a.x ? 1 : -1) * 3, -2, Math.round(Math.min(60, dm * 0.16)));
+  if (dm > 90) bloodSpray(hx, hy, h.kbx || (o.x > a.x ? 1 : -1), h.kby || -0.3, dm);
   a.hitGlow = 16; o.hurtGlow = 16; a.hurtGlow = 0;
   a.energy = Math.min(100, a.energy + dm * 0.06);
   o.energy = Math.min(100, o.energy + dm * 0.09);
@@ -7191,6 +7252,7 @@ function pickSpawns() {
 function topSolid(x) { const gx = WX(x); for (let y = 30; y < GH; y++) if (grid[y * GW + gx] || water[y * GW + gx]) return y; return GH - 1; }
 const spawnAt = x => [x * CELL + 2, topSolid(x) * CELL];
 function newRound() {
+  freeCam = false; drips = [];
   game.awaitNext = false; game.replayed = false; rpReset(); stopDiveSounds();
   roundStats = blankStats();
   wreck.x0 = wreck.y0 = 1e9; wreck.x1 = wreck.y1 = -1e9; wreck.n = 0;
@@ -7267,9 +7329,11 @@ function onKey(code) {
     else if (code === 'Escape') { if (sel.step === 1) sel.step = 0; else { game.mode = 'title'; newRound(); } }
     return;
   }
-  if (game.awaitNext && !paused && (code === 'Enter' || code === 'Space')) { nextRound(); return; }
+  if (endCamActive() && !paused && code === 'KeyC') { freeCam = !freeCam; camDrag = null; return; }
+  if (freeCam && code === 'Escape') { freeCam = false; return; }
+  if (game.awaitNext && !paused && (code === 'Enter' || code === 'Space')) { freeCam = false; nextRound(); return; }
   if (game.roundState === 'over') {
-    if (code === 'Enter') startMatch(game.vsCPU);
+    if (code === 'Enter') { freeCam = false; startMatch(game.vsCPU); }
     else if (code === 'Escape') { game.mode = 'title'; newRound(); }
     return;
   }
@@ -7333,10 +7397,32 @@ function tick() {
   camKick *= 0.85;
 }
 
+// After a K.O. you can fly the camera around to admire the damage: C toggles it,
+// WASD / arrows move, Q / E or the mouse wheel zoom, drag with the mouse to pan.
+let freeCam = false, camWheel = 0, camDrag = null;
+const endCamActive = () => game.mode === 'play' && (game.roundState === 'over' || (game.roundState === 'ko' && game.victoryShown && game.victoryT > 45));
+function updateFreeCam() {
+  const k = c => keys[c], sp = 22 / cam.z;
+  cam.x += ((k('KeyD') || k('ArrowRight') ? 1 : 0) - (k('KeyA') || k('ArrowLeft') ? 1 : 0)) * sp;
+  cam.y += ((k('KeyS') || k('ArrowDown') ? 1 : 0) - (k('KeyW') || k('ArrowUp') ? 1 : 0)) * sp;
+  let zf = 1;
+  if (k('KeyE') || k('Equal') || k('NumpadAdd')) zf *= 1.03;
+  if (k('KeyQ') || k('Minus') || k('NumpadSubtract')) zf /= 1.03;
+  if (camWheel) { zf *= Math.pow(1.0015, -camWheel); camWheel = 0; }
+  cam.z = clamp(cam.z * zf, zoomMin(), 2.5);
+  if (mouse.l) {
+    if (camDrag) { cam.x -= (mouse.sx - camDrag[0]) / cam.z; cam.y -= (mouse.sy - camDrag[1]) / cam.z; }
+    camDrag = [mouse.sx, mouse.sy];
+  } else camDrag = null;
+  const hh = VH / 2 / cam.z;
+  cam.y = clamp(cam.y, -2000, WORLD_H - hh);
+}
 function zoomMin() { return Math.max(VW / WORLD_W, VH / (WORLD_H + 300)); }
 let camFocus = null;
 function updateCamera() {
   // round over: pull back to take in everything that got wrecked
+  if (freeCam && !endCamActive()) freeCam = false;
+  if (freeCam) { updateFreeCam(); return; }
   if (game.mode === 'play' && (game.roundState === 'over' || (game.roundState === 'ko' && game.victoryShown && game.victoryT > 45))) {
     let x0 = Math.min(fighters[0].x, fighters[1].x), x1 = Math.max(fighters[0].x, fighters[1].x), y0 = Math.min(fighters[0].y, fighters[1].y) - 80, y1 = Math.max(fighters[0].y, fighters[1].y);
     if (wreck.n > 0) { x0 = Math.min(x0, wreck.x0); x1 = Math.max(x1, wreck.x1); y0 = Math.min(y0, wreck.y0); y1 = Math.max(y1, wreck.y1); }
@@ -8507,6 +8593,12 @@ function drawTips() {
   ctx.restore();
 }
 function drawRoundText() {
+  if (freeCam) {
+    txt('FREE CAM', VW / 2, 40, 28, '#ffcf3a');
+    txt('WASD / arrows move  ·  Q / E or wheel zoom  ·  drag to pan  ·  C or ESC to go back', VW / 2, 72, 15, '#ddd', 'center', false);
+    return;
+  }
+  if (endCamActive()) txt('C  FREE CAM', 30, VH - 30, 16, '#ffcf3a', 'left', false);
   drawTips();
   if (game.roundState === 'intro') {
     if (game.t < 70) { const s = 1 + Math.max(0, 12 - game.t) * 0.08; txt(`ROUND ${game.round}`, VW / 2, VH * 0.4, 72 * s, '#fff'); }
@@ -8633,11 +8725,17 @@ function drawTitle() {
 // ===== what's new: shown on the title screen. Each push adds a NEW entry at the top (newest first);
 // the panel shows only the newest entry's first few lines, older ones fold away behind "Older updates".
 const UPDATES = [
+  { date: 'Dec 1, 2026', title: 'Gore & free cam', changes: [
+    'Big hits spray blood along the blow and splatter the wall or floor behind the victim, with drips running down',
+    'Badly hurt fighters bleed sooner and harder; near death the wound pulses out in spurts',
+    'Free cam after a K.O.: press C, then WASD / arrows to fly, Q / E or the mouse wheel to zoom, drag to pan',
+  ] },
   { date: 'Nov 30, 2026', title: 'Colliding debris & fair fights', changes: [
     'Falling chunks, rubble, cars and wrecks now crash into each other, stack up and shove each other instead of passing through',
     'Fixed the CPU knocking itself out: getting launched point-blank no longer counts as you body-checking the attacker',
     'New tuned defaults: building strength, slow-motion and hit-pause (all reading 100%)',
   ] },
+
   { date: 'Nov 30, 2026', title: 'Real demolition', changes: [
     'Buildings pancake floor by floor, or lean out and topple into their neighbours',
     'Rubble slides into real piles; smashed concrete leaves rebar sticking out',
@@ -8712,7 +8810,7 @@ const UPDATES = [
   { date: 'Nov 30, 2026', title: 'First release', changes: ['CATACLYSM goes live!'] },
 ];
 let updatesOpen = false, updScroll = 0;
-window.addEventListener('wheel', e => { if (updatesOpen && game.mode === 'title') updScroll = Math.max(0, updScroll + e.deltaY * 0.6); });
+window.addEventListener('wheel', e => { if (updatesOpen && game.mode === 'title') updScroll = Math.max(0, updScroll + e.deltaY * 0.6); if (freeCam) { camWheel += e.deltaY; e.preventDefault(); } }, { passive: false });
 function linkText(label, x, y, align, onClick) {
   ctx.font = '900 13px "Segoe UI", Impact, sans-serif';
   const w = ctx.measureText(label).width, x0 = align === 'right' ? x - w : x;
