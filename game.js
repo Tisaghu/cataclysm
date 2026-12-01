@@ -3474,11 +3474,45 @@ const Sfx = (() => {
       h.ng.gain.setTargetAtTime(0.05 + c * 0.35, t, 0.08);
       h.g.gain.setTargetAtTime(0.09 + c * 0.2, t, 0.08);
     },
+    // re-entry roar: a deep sweep of rushing wind with a low distorted growl under it, plus a burning roar
+    // and crackle from the fire wrapped around you. Falls in pitch as you plunge ("neeeoooww", but mean)
+    whistle() {
+      if (!ac) return null;
+      const t = ac.currentTime;
+      const mk = () => { const n = ac.createBufferSource(); n.buffer = nb; n.loop = true; n.start(t, Math.random()); return n; };
+      const wind = mk(), roar = mk(), crk = mk();
+      const bp = ac.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.value = 800; bp.Q.value = 2.6;   // the wind's howl
+      const wg = ac.createGain(); wg.gain.value = 1.2;
+      const o = ac.createOscillator(); o.type = 'sawtooth'; o.frequency.value = 200;                         // the growl
+      const ol = ac.createBiquadFilter(); ol.type = 'lowpass'; ol.frequency.value = 420; ol.Q.value = 3;
+      const og = ac.createGain(); og.gain.value = 0.16;
+      const rl = ac.createBiquadFilter(); rl.type = 'lowpass'; rl.frequency.value = 220; rl.Q.value = 0.8;     // fire roar
+      const rg = ac.createGain(); rg.gain.value = 0.9;
+      const hp = ac.createBiquadFilter(); hp.type = 'highpass'; hp.frequency.value = 2600;                       // crackle
+      const cg = ac.createGain(); cg.gain.value = 0;
+      const g = ac.createGain(); g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(0.04, t + 0.25);
+      wind.connect(bp); bp.connect(wg); wg.connect(g);
+      o.connect(ol); ol.connect(og); og.connect(g);
+      roar.connect(rl); rl.connect(rg); rg.connect(g);
+      crk.connect(hp); hp.connect(cg); cg.connect(g);
+      route(g, { drive: 0.9, verb: 0.4 });
+      o.start(t);
+      return { a: o, b: wind, s: roar, c: crk, bp, ol, cg, g };
+    },
+    whistleSet(h, freq, vol) {
+      if (!h) return;
+      const t = ac.currentTime;
+      h.bp.frequency.setTargetAtTime(freq * 0.42, t, 0.06);          // ~850Hz sweeping down to ~250Hz
+      h.a.frequency.setTargetAtTime(freq / 9, t, 0.06);              // a low growl an octave or three down
+      h.ol.frequency.setTargetAtTime(freq * 0.22, t, 0.06);
+      h.cg.gain.setTargetAtTime(Math.random() < 0.35 ? rand(0.2, 0.9) * vol * 18 : 0.02, t, 0.012); // fire crackle
+      h.g.gain.setTargetAtTime(Math.max(0.0001, vol), t, 0.08);
+    },
     humStop(h) {
       if (!h) return;
       const t = ac.currentTime;
       h.g.gain.cancelScheduledValues(t); h.g.gain.setTargetAtTime(0.0001, t, 0.03);
-      h.a.stop(t + 0.2); h.b.stop(t + 0.2); h.s.stop(t + 0.2);
+      h.a.stop(t + 0.2); h.b.stop(t + 0.2); h.s.stop(t + 0.2); if (h.c) h.c.stop(t + 0.2);
     }
   };
 })();
@@ -4031,6 +4065,10 @@ function updateFighter(f, o) {
   // atmospheric re-entry: really fast bodies heat up into a fireball
   const heatT = clamp((fsp - 42) / 48, 0, 1);
   f.heat = lerp(f.heat || 0, heatT, heatT > (f.heat || 0) ? 0.3 : 0.07);
+  if (heatT > 0.08 && !f.ko && !paused) {
+    if (!f.whistle) { f.whistle = Sfx.whistle(); f.whT = 0; }
+    if (f.whistle) { f.whT++; Sfx.whistleSet(f.whistle, 360 + 1500 * Math.exp(-f.whT / 70) + fsp * 2.5, 0.025 + 0.06 * f.heat); }
+  } else if (f.whistle) { Sfx.humStop(f.whistle); f.whistle = null; }
   if (f.heat > 0.05 && fsp > 1) {
     const ux = f.vx / fsp, uy = f.vy / fsp, h = f.heat;
     for (let k = 0; k < 1 + 3 * h; k++) {
@@ -6596,7 +6634,7 @@ const game = { mode: 'title', vsCPU: true, round: 1, wins: [0, 0], roundState: '
 let frame = 0;
 const cam = { x: WORLD_W / 2, y: WORLD_H * 0.6, z: 1 };
 
-function stopHums() { for (const f of fighters) if (f.hum) { Sfx.humStop(f.hum); f.hum = null; } }
+function stopHums() { for (const f of fighters) { if (f.hum) { Sfx.humStop(f.hum); f.hum = null; } if (f.whistle) { Sfx.humStop(f.whistle); f.whistle = null; } } }
 function nextRound() { if (!game.awaitNext) return; game.awaitNext = false; game.round++; newRound(); }
 // pick a fresh pair of spots ~180 cells apart: dry, and standing on the first solid thing from the sky down
 function pickSpawns() {
@@ -8006,6 +8044,9 @@ function drawTitle() {
 // ===== what's new: shown on the title screen. Each push adds a NEW entry at the top (newest first);
 // the panel shows only the newest entry's first few lines, older ones fold away behind "Older updates".
 const UPDATES = [
+  { date: 'Nov 30, 2026', title: 'Meteor whistle', changes: [
+    'Falling fast enough to catch fire now comes with a roaring, crackling re-entry howl',
+  ] },
   { date: 'Nov 30, 2026', title: 'Hell', changes: [
     'KAZE: a much stronger, visible wind blast, and GALE BLADE (slices buildings in half) replaces the tornado',
     'A fully charged Space dash drills all the way down (or up) through rock and steel',
