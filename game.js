@@ -39,11 +39,12 @@ try {
   if ((saved._v || 1) < 4) { for (const k of ['destruction', 'envDamage', 'knockback', 'momentum']) delete saved[k]; } // v4: rebased onto the tuned defaults
   if ((saved._v || 1) < 5) delete saved.health; // v5: 6000 health by default
   if ((saved._v || 1) < 6 && typeof saved.integrity === 'number') saved.integrity /= 1.4; // v6: building strength rebased (same strength, now reads 100%)
+  if ((saved._v || 1) < 7) { delete saved.integrity; delete saved.slowmo; delete saved.hitstop; } // v7: new tuned defaults for these
   for (const d of SETTINGS_DEF) if (typeof saved[d.k] === 'number') SET[d.k] = Math.min(d.max, Math.max(d.min, saved[d.k]));
 } catch (e) { /* no storage available */ }
 // what each slider's 100% actually means (the tuned defaults; the sliders scale from there)
-const DESTRUCTION_BASE = 0.9, ENV_DAMAGE_BASE = 0.9, KNOCKBACK_BASE = 3, MOMENTUM_BASE = 3, INTEGRITY_BASE = 1.4;
-function saveSettings() { try { localStorage.setItem('cataclysm-settings', JSON.stringify(Object.assign({ _v: 6 }, SET))); } catch (e) { } }
+const DESTRUCTION_BASE = 0.9, ENV_DAMAGE_BASE = 0.9, KNOCKBACK_BASE = 3, MOMENTUM_BASE = 3, INTEGRITY_BASE = 1.96, SLOWMO_BASE = 0.75, HITSTOP_BASE = 0.75;
+function saveSettings() { try { localStorage.setItem('cataclysm-settings', JSON.stringify(Object.assign({ _v: 7 }, SET))); } catch (e) { } }
 
 // --------------------------------------------------------------- canvas
 const canvas = document.getElementById('game');
@@ -1108,6 +1109,97 @@ function splitVehicle(b, px, py, imp) {
   for (let k = n0; k < bodies.length; k++) { bodies[k].wreck = b.wreck; bodies[k].crashing = b.crashing; }
   b.M = 0;
   envSfx(px, py, () => { Sfx.metal(1); Sfx.crumble(0.6); }); shakeAt(8, px, py);
+}
+// ============================================================ body vs body
+// Falling slabs, rubble, cars, wrecks and train cars collide with each other: they stack, shove, glance off
+// and smash into each other instead of passing through. Moving vehicles (trains, flying planes, cars in
+// traffic) are treated as unstoppable; anything that hits them hard enough wrecks them.
+const kinematic = b => !!(b.train || b.fly || (b.car && b.car.drive));
+// is there body material at this world point?
+function bodySolidAt(b, x, y, cos, sin) { const li = bodyLocal(b, x, y, cos, sin); return li >= 0 && b.data[li] !== 0; }
+function collideBodies() {
+  const list = [];
+  for (const b of bodies) if (b.M > 0 && !b.held && !(b.car && b.car.drive && carHidden(b))) list.push(b);
+  if (list.length < 2) return;
+  list.sort((p, q) => (p.x - p.rad) - (q.x - q.rad)); // sweep along x
+  for (let i = 0; i < list.length; i++) {
+    const A = list[i], ax1 = A.x + A.rad;
+    for (let j = i + 1; j < list.length; j++) {
+      const B = list[j];
+      if (B.x - B.rad > ax1) break;
+      if (Math.abs(A.y - B.y) > A.rad + B.rad) continue;
+      if (A.age < 8 && B.age < 8) continue;         // freshly split siblings: let them drift apart first
+      if (kinematic(A) && kinematic(B)) continue;
+      if (A.M <= 0 || B.M <= 0) continue;
+      if (A.rest > 2 && B.rest > 2 && Math.abs(A.vx) + Math.abs(A.vy) + Math.abs(B.vx) + Math.abs(B.vy) < 0.8) { A.onBody = Math.max(A.onBody || 0, 1); B.onBody = Math.max(B.onBody || 0, 1); continue; } // both at rest against each other
+      collidePair(A, B);
+    }
+  }
+}
+function collidePair(A, B) {
+  // probe the smaller body's outline against the bigger body's actual shape
+  const S = A.M <= B.M ? A : B, L = S === A ? B : A;
+  const cs = Math.cos(S.a), sn = Math.sin(S.a), cl = Math.cos(L.a), sl = Math.sin(L.a);
+  const E = S.edge; if (!E || !E.length) return;
+  const stride = Math.max(1, Math.ceil(E.length / 56));
+  let cnt = 0, px = 0, py = 0, nx = 0, ny = 0;
+  for (let k = 0; k < E.length; k += stride) {
+    const li = E[k], qx = (li % S.w) * CELL + 2 - S.ox, qy = ((li / S.w) | 0) * CELL + 2 - S.oy;
+    const X = S.x + qx * cs - qy * sn, Y = S.y + qx * sn + qy * cs;
+    if (!bodySolidAt(L, X, Y, cl, sl)) continue;
+    cnt++; px += X; py += Y;
+    // surface normal of the big body here: from its material toward open space
+    nx += (bodySolidAt(L, X - CELL, Y, cl, sl) ? 1 : 0) - (bodySolidAt(L, X + CELL, Y, cl, sl) ? 1 : 0);
+    ny += (bodySolidAt(L, X, Y - CELL, cl, sl) ? 1 : 0) - (bodySolidAt(L, X, Y + CELL, cl, sl) ? 1 : 0);
+  }
+  if (!cnt) return;
+  px /= cnt; py /= cnt;
+  let nl = Math.hypot(nx, ny);
+  if (nl < 0.01) { nx = S.x - L.x; ny = S.y - L.y; nl = Math.hypot(nx, ny) || 1; } // buried deep: push straight apart
+  nx /= nl; ny /= nl; // points from L toward S
+  const kS = kinematic(S), kL = kinematic(L);
+  const iMS = kS ? 0 : 1 / S.M, iML = kL ? 0 : 1 / L.M, iIS = kS ? 0 : 1 / S.I, iIL = kL ? 0 : 1 / L.I, iSum = iMS + iML;
+  if (iSum <= 0) return;
+  // positional correction: separate them, the lighter one moving more
+  const depth = Math.min(5, 0.6 + cnt * stride * 0.06);
+  S.x += nx * depth * iMS / iSum; S.y += ny * depth * iMS / iSum;
+  L.x -= nx * depth * iML / iSum; L.y -= ny * depth * iML / iSum;
+  // support: whichever one is on top is being held up
+  if (ny < -0.55) S.onBody = 3; else if (ny > 0.55) L.onBody = 3;
+  // impulse at the contact point
+  const rSx = px - S.x, rSy = py - S.y, rLx = px - L.x, rLy = py - L.y;
+  const vSx = S.vx - S.av * rSy, vSy = S.vy + S.av * rSx, vLx = L.vx - L.av * rLy, vLy = L.vy + L.av * rLx;
+  const rvx = vSx - vLx, rvy = vSy - vLy, vn = rvx * nx + rvy * ny;
+  if (vn >= 0) return; // already separating
+  const rnS = rSx * ny - rSy * nx, rnL = rLx * ny - rLy * nx;
+  const j = -(1 + 0.1) * vn / (iSum + rnS * rnS * iIS + rnL * rnL * iIL);
+  S.vx += j * nx * iMS; S.vy += j * ny * iMS; S.av += rnS * j * iIS;
+  L.vx -= j * nx * iML; L.vy -= j * ny * iML; L.av -= rnL * j * iIL;
+  // friction
+  const tx = -ny, ty = nx, vt = rvx * tx + rvy * ty, rtS = rSx * ty - rSy * tx, rtL = rLx * ty - rLy * tx;
+  const jt = clamp(-vt / (iSum + rtS * rtS * iIS + rtL * rtL * iIL), -0.5 * j, 0.5 * j);
+  S.vx += jt * tx * iMS; S.vy += jt * ty * iMS; S.av += rtS * jt * iIS;
+  L.vx -= jt * tx * iML; L.vy -= jt * ty * iML; L.av -= rtL * jt * iIL;
+  S.av = clamp(S.av, -0.15, 0.15); L.av = clamp(L.av, -0.15, 0.15);
+  S.rest = Math.min(S.rest, 4); L.rest = Math.min(L.rest, 4);
+  if (-vn > 4.5) bodyClash(S, L, px, py, nx, ny, -vn);
+}
+// two chunks smashing into each other: both get chipped (metal dents), big ones crack apart, vehicles get wrecked
+function bodyClash(S, L, px, py, nx, ny, imp) {
+  if (S.clashT > frame - 6 && L.clashT > frame - 6) return; S.clashT = L.clashT = frame;
+  const e = imp * Math.sqrt(Math.min(S.M, L.M)) * 0.08; // impact energy ~ closing speed x the lighter mass
+  for (const [b, sx, sy] of [[S, nx, ny], [L, -nx, -ny]]) {
+    if (b.M <= 0) continue;
+    if (b.car && b.car.drive) stopCar(b);
+    if (b.fly && imp > 8) crashAircraft(b, b.plane === 0 ? 'MAYDAY!' : null);
+    if (b.vehicle) crumpleBody(b, px, py, sx, sy, Math.min(30, imp * 1.4));
+    else if (!b.train) crumbleBody(b, px, py, clamp(2 + e * 0.6, 3, 22), b.vx * 0.5 + sx * imp * 0.3, b.vy * 0.5 + sy * imp * 0.3 - 1);
+  }
+  // a hard enough hit splits the bigger pieces along fresh fractures
+  for (const b of [S, L]) if (b.M > 260 && b.gen < 3 && !b.train && imp > 9 + b.gen * 3 && !kinematic(b)) { if (b.vehicle) splitVehicle(b, px, py, imp); else splitBody(b, px, py, imp); }
+  for (let k = 0; k < Math.min(10, 2 + e * 0.3); k++) addDust(px + rand(-10, 10), py + rand(-10, 10), rand(-3, 3), rand(-2, 1), rand(8, 18), rand(40, 80), '160,150,140');
+  if (imp > 7) shakeAt(clamp(e * 0.15, 1, 10), px, py);
+  envSfx(px, py, () => withGain(clamp(0.2 + e / 60, 0.2, 1.2), () => { if (S.vehicle || L.vehicle) Sfx.metal(clamp(imp / 20, 0.2, 1)); else Sfx.rock(clamp(e / 40, 0.15, 1)); if (e > 30) Sfx.thud(clamp(e / 120, 0.2, 1)); }));
 }
 function bodyLocal(b, px, py, cos, sin) {
   const dx = px - b.x, dy = py - b.y;
@@ -2580,6 +2672,7 @@ function spawnBoat() {
 }
 // water holds things up: wood floats (and rights itself), stone sinks slowly
 function buoyancy(b) {
+  if (!b.inWater && (frame + (b.age | 0)) % 4 !== 0) return; // dry bodies only need checking now and then
   if (!waterCount || !areaHas(b.x - b.rad, b.y - b.rad, b.x + b.rad, b.y + b.rad, true)) { b.inWater = false; return; }
   const cos = Math.cos(b.a), sin = Math.sin(b.a), step = Math.max(1, (b.M / 70) | 0);
   let sub = 0, tot = 0, sx = 0, k = 0;
@@ -2858,10 +2951,12 @@ function updateBodies() {
     }
     if (b.M > 0 && !b.frag) for (const f of fighters) if (b.M > 0) bodyVsFighter(b, f);
     if (b.M <= 0) { bodies.splice(k, 1); continue; }
-    if (contact && Math.hypot(b.vx, b.vy) < 0.7 && Math.abs(b.av) < 0.006) b.rest++;
-    else if (!contact) b.rest = 0;
+    const held = contact || b.onBody > 0;
+    if (held && Math.hypot(b.vx, b.vy) < 0.7 && Math.abs(b.av) < 0.006) b.rest++;
+    else if (!held) b.rest = 0;
+    if (b.onBody > 0) b.onBody--;
     if (b.y > WORLD_H + 300) { bodies.splice(k, 1); continue; }
-    if (!b.isBoat && !b.inWater && !b.fly && !b.train && !(b.car && (b.car.drive || b.car.burn > 0)) && !b.held && !b.crashing && (b.rest > (b.frag ? 5 : 10) || b.age > (b.frag ? 400 : 900) && b.plane == null)) { settleBody(b); bodies.splice(k, 1); }
+    if (!b.isBoat && !b.inWater && !b.fly && !b.train && !(b.car && (b.car.drive || b.car.burn > 0)) && !b.held && !b.crashing && !(b.onBody > 0 && b.age < 900 && Math.hypot(b.vx, b.vy) > 0.7) && (b.rest > (b.frag ? 5 : 10) || b.age > (b.frag ? 400 : 900) && b.plane == null)) { settleBody(b); bodies.splice(k, 1); }
   }
 }
 
@@ -4960,7 +5055,7 @@ function fireBlast(f) {
   addRing(f.x, f.y - 4, 10, 60 + 160 * c, 16, '255,255,255', 2 + 3 * c); // recoil shockwave at your feet
   for (let i = 0; i < 10 + 30 * c; i++) { const a = Math.atan2(uy, ux) + rand(-0.5, 0.5), v = rand(6, 16 + 14 * c); addAura(p.x, p.y, Math.cos(a) * v, Math.sin(a) * v, rand(10, 20), i % 3 ? f.skin.aura : '255,255,255', 3 + 4 * c); }
   addShake(4 + 14 * c); camKick = Math.max(camKick, 0.03 + 0.09 * c);
-  if (c > 0.55) { flashA = Math.max(flashA, 0.12 + 0.2 * c); hitstop = Math.max(hitstop, Math.round(3 * SET.hitstop + 3 * c)); Sfx.boom(0.25 + 0.4 * c); }
+  if (c > 0.55) { flashA = Math.max(flashA, 0.12 + 0.2 * c); hitstop = Math.max(hitstop, Math.round(3 * (SET.hitstop * HITSTOP_BASE) + 3 * c)); Sfx.boom(0.25 + 0.4 * c); }
   if (c > 0.5 && f.onGround) dashKickoff(f, ux, uy, c * 0.6); // the ground behind you gets blown out by the recoil
   Sfx.blast(c);
   startAttack(f, 'blastRec');
@@ -5463,9 +5558,15 @@ function heroLanding(f, v) {
 // Body-checks: slamming into someone at high speed (dashing, meteor-falling, being thrown) hits them with your body
 function bodyChecks() {
   for (const f of fighters) {
-    if (!['free', 'dash', 'launched', 'dodge'].includes(f.state) || frame - (f.lastBodyHit || -99) < 20) continue;
+    // only someone moving under their own power body-checks: a fighter who's been launched is a projectile of the
+    // other fighter's hit, not an attacker (otherwise getting blasted point-blank "hit" whoever blasted you)
+    if (!['free', 'dash'].includes(f.state) || frame - (f.lastBodyHit || -99) < 20) continue;
+    if (f.state === 'free' && frame - (f.hitAt ?? -999) < 75) continue; // still flying from a hit they took
     const sp = Math.hypot(f.vx, f.vy), o = other(f);
-    if (sp < 16 || !canHit(o) || f.state === 'dodge' || !overlap(hurtRect(f), hurtRect(o))) continue;
+    if (sp < 16 || !canHit(o) || !overlap(hurtRect(f), hurtRect(o))) continue;
+    // and they have to actually be closing in on the target, not flying away from it
+    const dx = nearX(o.x, f.x) - f.x, dy = (o.y - 40) - (f.y - 40), dl = Math.hypot(dx, dy) || 1;
+    if (((f.vx - o.vx) * dx + (f.vy - o.vy) * dy) / dl < 8) continue;
     f.lastBodyHit = frame; o.lastBodyHit = frame; // the victim can't instantly body-check you back
     const ux = f.vx / sp, uy = f.vy / sp;
     if (f.state === 'free' && uy > 0.6) { // coming down on top of them: a stomp
@@ -5506,7 +5607,7 @@ function launchedState(f) {
 }
 
 // freeze-frame length for a hit: light hits keep their crisp pause, big ones stop scaling up so far
-const hsAmount = hs => Math.round(Math.min(14, hs <= 6 ? hs : 6 + (hs - 6) * 0.5) * SET.hitstop);
+const hsAmount = hs => Math.round(Math.min(14, hs <= 6 ? hs : 6 + (hs - 6) * 0.5) * (SET.hitstop * HITSTOP_BASE));
 const isGuarding = o => o.blocking && o.inp.block && (o.state === 'free' || (o.state === 'hitstun' && o.blockstun));
 const isParry = o => isGuarding(o) && frame - o.blockPress <= 8; // tapped block just before the hit
 function parryFx(o, hx, hy) {
@@ -5539,6 +5640,7 @@ function impactPoses(a, o) {
   }
 }
 function applyHit(a, o, h, hx, hy) {
+  o.hitAt = frame; // knockback flight after this isn't the victim's own movement
   const kw = (SET.knockback * KNOCKBACK_BASE) * o.ch.weight * a.ch.kb; // settings, the target's weight, the attacker's strength
   h = Object.assign({}, h, { dmg: h.dmg * SET.damage * a.ch.dmg, kbx: h.kbx * kw, kby: h.kby * kw });
   // momentum: moving attacks hit harder and carry the attacker's velocity into the target
@@ -5611,7 +5713,7 @@ function applyHit(a, o, h, hx, hy) {
   o.pv.lean += pushedBack ? -0.5 : 0.4;
   o.pv.a1 += rand(-0.7, 0.7); o.pv.b1 += rand(-0.7, 0.7); o.pv.lf1 += rand(-0.3, 0.3);
   const powr = clamp((dm - 100) / 300, 0, 1); // 0 for ordinary hits .. 1 for ~400-damage monsters
-  hitstop = Math.max(hitstop, hsAmount(h.hs) + Math.round(powr * 10 * SET.hitstop) + (killed ? Math.round(10 * SET.hitstop) : 0));
+  hitstop = Math.max(hitstop, hsAmount(h.hs) + Math.round(powr * 10 * (SET.hitstop * HITSTOP_BASE)) + (killed ? Math.round(10 * (SET.hitstop * HITSTOP_BASE)) : 0));
   o.shakeT = h.hs;
   const it0 = impactT;
   hitFx(hx, hy, killed ? 1 : p, Math.sign(h.kbx) || a.facing, a.skin.aura);
@@ -6603,7 +6705,7 @@ function useSpecial(f, k) {
   f.scd[k] = sp.cd;
   f.sprint = false; f.flip = null;
   superFx = { f, t: 0, name: sp.name, col: f.skin.aura }; musicHeat += 0.6;
-  hitstop = Math.max(hitstop, Math.round(9 * Math.max(0.4, SET.hitstop)));
+  hitstop = Math.max(hitstop, Math.round(9 * Math.max(0.4, (SET.hitstop * HITSTOP_BASE))));
   camKick = Math.max(camKick, 0.14);
   addRing(f.x, f.y - 30, 12, 200, 20, f.skin.aura, 6); addRing(f.x, f.y - 30, 6, 120, 14, '255,255,255', 4);
   for (let i = 0; i < 24; i++) { const a = i / 24 * 6.28; addAura(f.x + Math.cos(a) * 20, f.y - 30 + Math.sin(a) * 20, Math.cos(a) * 9, Math.sin(a) * 9, 18, f.skin.aura, 5); }
@@ -7211,6 +7313,7 @@ function tick() {
   updateProjectiles();
   updateSkyTraffic();
   updateBodies();
+  collideBodies();
   updateParticles();
   updatePending();
   updateTexts();
@@ -8530,6 +8633,11 @@ function drawTitle() {
 // ===== what's new: shown on the title screen. Each push adds a NEW entry at the top (newest first);
 // the panel shows only the newest entry's first few lines, older ones fold away behind "Older updates".
 const UPDATES = [
+  { date: 'Nov 30, 2026', title: 'Colliding debris & fair fights', changes: [
+    'Falling chunks, rubble, cars and wrecks now crash into each other, stack up and shove each other instead of passing through',
+    'Fixed the CPU knocking itself out: getting launched point-blank no longer counts as you body-checking the attacker',
+    'New tuned defaults: building strength, slow-motion and hit-pause (all reading 100%)',
+  ] },
   { date: 'Nov 30, 2026', title: 'Real demolition', changes: [
     'Buildings pancake floor by floor, or lean out and topple into their neighbours',
     'Rubble slides into real piles; smashed concrete leaves rebar sticking out',
@@ -8773,8 +8881,8 @@ function loop(now) {
   const dt = Math.min(50, now - lastT); lastT = now;
   let scale = 1;
   if (slowmo > 0) { // eases back to full speed; the setting scales both depth and duration
-    slowmo = SET.slowmo > 0.01 ? slowmo - 1 / Math.max(0.5, SET.slowmo) : 0;
-    scale = lerp(1, 1 - 0.75 * Math.min(1, SET.slowmo), Math.min(1, Math.max(0, slowmo) / 18));
+    slowmo = (SET.slowmo * SLOWMO_BASE) > 0.01 ? slowmo - 1 / Math.max(0.5, (SET.slowmo * SLOWMO_BASE)) : 0;
+    scale = lerp(1, 1 - 0.75 * Math.min(1, (SET.slowmo * SLOWMO_BASE)), Math.min(1, Math.max(0, slowmo) / 18));
   }
   musicHeat = Math.max(0, musicHeat * 0.997 - 0.0005);
   {
