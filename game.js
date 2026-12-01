@@ -12,36 +12,38 @@ const val = (v, c) => (Array.isArray(v) ? v[0] + v[1] * c : v || 0);
 // -------------------------------------------------------------- settings
 const pct = v => Math.round(v * 100) + '%';
 const SETTINGS_DEF = [
-  { sec: 'COMBAT', k: 'damage', label: 'Hit damage', min: 0.25, max: 3, step: 0.05, def: 1, fmt: pct },
-  { sec: 'COMBAT', k: 'knockback', label: 'Knockback / launch', min: 0.25, max: 4, step: 0.05, def: 3, fmt: pct },
-  { sec: 'COMBAT', k: 'momentum', label: 'Momentum effect', min: 0, max: 3, step: 0.05, def: 2, fmt: v => v < 0.01 ? 'Off' : pct(v) },
-  { sec: 'COMBAT', k: 'health', label: 'Health (next round)', min: 300, max: 6000, step: 50, def: 3000, fmt: v => String(Math.round(v)) },
-  { sec: 'DESTRUCTION', k: 'integrity', label: 'Building strength', min: 0.5, max: 3, step: 0.05, def: 1.4, fmt: pct },
-  { sec: 'DESTRUCTION', k: 'destruction', label: 'Destruction strength', min: 0.3, max: 2.5, step: 0.05, def: 1, fmt: pct },
-  { sec: 'DESTRUCTION', k: 'envDamage', label: 'Environment damage', min: 0, max: 3, step: 0.05, def: 1, fmt: pct },
+  { sec: 'COMBAT', k: 'damage', label: 'Hit damage', min: 0, max: 2, step: 0.05, def: 1, fmt: pct },
+  { sec: 'COMBAT', k: 'knockback', label: 'Knockback / launch', min: 0, max: 2, step: 0.05, def: 1, fmt: pct },
+  { sec: 'COMBAT', k: 'momentum', label: 'Momentum effect', min: 0, max: 2, step: 0.05, def: 1, fmt: v => v < 0.01 ? 'Off' : pct(v) },
+  { sec: 'COMBAT', k: 'health', label: 'Health (next round)', min: 1000, max: 11000, step: 100, def: 6000, fmt: v => String(Math.round(v)) },
+  { sec: 'DESTRUCTION', k: 'integrity', label: 'Building strength', min: 0.35, max: 1.65, step: 0.05, def: 1, fmt: pct },
+  { sec: 'DESTRUCTION', k: 'destruction', label: 'Destruction strength', min: 0, max: 2, step: 0.05, def: 1, fmt: pct },
+  { sec: 'DESTRUCTION', k: 'envDamage', label: 'Environment damage', min: 0, max: 2, step: 0.05, def: 1, fmt: pct },
   { sec: 'GAME FEEL', k: 'speed', label: 'Game speed', min: 0.5, max: 1.5, step: 0.05, def: 1, fmt: pct },
-  { sec: 'GAME FEEL', k: 'slowmo', label: 'Slow-motion', min: 0, max: 1.5, step: 0.05, def: 1, fmt: v => v < 0.01 ? 'Off' : pct(v) },
-  { sec: 'GAME FEEL', k: 'hitstop', label: 'Hit-pause', min: 0, max: 1.5, step: 0.05, def: 1, fmt: v => v < 0.01 ? 'Off' : pct(v) },
+  { sec: 'GAME FEEL', k: 'slowmo', label: 'Slow-motion', min: 0, max: 2, step: 0.05, def: 1, fmt: v => v < 0.01 ? 'Off' : pct(v) },
+  { sec: 'GAME FEEL', k: 'hitstop', label: 'Hit-pause', min: 0, max: 2, step: 0.05, def: 1, fmt: v => v < 0.01 ? 'Off' : pct(v) },
   { sec: 'GAME FEEL', k: 'shake', label: 'Screen shake', min: 0, max: 2, step: 0.05, def: 1, fmt: v => v < 0.01 ? 'Off' : pct(v) },
   { sec: 'GENERAL', k: 'boostToggle', label: 'Boost (Shift)', min: 0, max: 1, step: 1, def: 1, fmt: v => v < 0.5 ? 'Hold' : 'Tap to toggle' },
   { sec: 'GENERAL', k: 'camFollow', label: 'Camera', min: 0, max: 1, step: 1, def: 0, fmt: v => v < 0.5 ? 'Both fighters' : 'Follow me' },
-  { sec: 'GENERAL', k: 'cpu', label: 'CPU difficulty', min: 0.3, max: 1.8, step: 0.05, def: 1, fmt: v => v < 0.6 ? 'Easy' : v < 1.15 ? 'Normal' : v < 1.5 ? 'Hard' : 'Brutal' },
+  { sec: 'GENERAL', k: 'cpu', label: 'CPU difficulty', min: 0.3, max: 1.7, step: 0.05, def: 1, fmt: v => v < 0.6 ? 'Easy' : v < 1.15 ? 'Normal' : v < 1.5 ? 'Hard' : 'Brutal' },
   { sec: 'GENERAL', k: 'civs', label: 'Civilians', min: 0, max: 80, step: 5, def: 40, fmt: v => v < 1 ? 'None' : String(Math.round(v)) },
   { sec: 'GENERAL', k: 'gore', label: 'Blood & gore', min: 0, max: 1, step: 1, def: 1, fmt: v => v < 0.5 ? 'Off' : 'On' },
-  { sec: 'GENERAL', k: 'music', label: 'Music', min: 0, max: 1.5, step: 0.05, def: 0.7, fmt: v => v < 0.01 ? 'Off' : pct(v) },
-  { sec: 'GENERAL', k: 'volume', label: 'Volume', min: 0, max: 1.5, step: 0.05, def: 1, fmt: v => v < 0.01 ? 'Muted' : pct(v) }
+  { sec: 'GENERAL', k: 'music', label: 'Music', min: 0, max: 1.4, step: 0.05, def: 0.7, fmt: v => v < 0.01 ? 'Off' : pct(v) },
+  { sec: 'GENERAL', k: 'volume', label: 'Volume', min: 0, max: 2, step: 0.05, def: 1, fmt: v => v < 0.01 ? 'Muted' : pct(v) }
 ];
 const SET = {};
 for (const d of SETTINGS_DEF) SET[d.k] = d.def;
 try {
   const saved = JSON.parse(localStorage.getItem('cataclysm-settings') || '{}');
   if ((saved._v || 1) < 2) { delete saved.slowmo; delete saved.hitstop; } // v2: these went back to 100%
-  if ((saved._v || 1) < 3) { delete saved.destruction; delete saved.envDamage; } // v3: rebased, the old 150% is the new 100%
+  if ((saved._v || 1) < 4) { for (const k of ['destruction', 'envDamage', 'knockback', 'momentum']) delete saved[k]; } // v4: rebased onto the tuned defaults
+  if ((saved._v || 1) < 5) delete saved.health; // v5: 6000 health by default
+  if ((saved._v || 1) < 6 && typeof saved.integrity === 'number') saved.integrity /= 1.4; // v6: building strength rebased (same strength, now reads 100%)
   for (const d of SETTINGS_DEF) if (typeof saved[d.k] === 'number') SET[d.k] = Math.min(d.max, Math.max(d.min, saved[d.k]));
 } catch (e) { /* no storage available */ }
-// what the sliders' 100% actually means (rebased: the old 150% is the new 100%)
-const DESTRUCTION_BASE = 1.5, ENV_DAMAGE_BASE = 1.5;
-function saveSettings() { try { localStorage.setItem('cataclysm-settings', JSON.stringify(Object.assign({ _v: 3 }, SET))); } catch (e) { } }
+// what each slider's 100% actually means (the tuned defaults; the sliders scale from there)
+const DESTRUCTION_BASE = 0.9, ENV_DAMAGE_BASE = 0.9, KNOCKBACK_BASE = 3, MOMENTUM_BASE = 3, INTEGRITY_BASE = 1.4;
+function saveSettings() { try { localStorage.setItem('cataclysm-settings', JSON.stringify(Object.assign({ _v: 6 }, SET))); } catch (e) { } }
 
 // --------------------------------------------------------------- canvas
 const canvas = document.getElementById('game');
@@ -816,7 +818,7 @@ function checkStructs() {
     if (!s.alive || s.pending || s.x1 < a || s.x0 > b) continue;
     // judge a whole storey's height at a time (not single rows): a hole you smash through is just a hole;
     // the storey gives way once, on average over its height, most of what holds it up is gone
-    const thr = clamp(0.4 / SET.integrity, 0.08, 0.85), W = Math.min(FH, Math.max(4, s.base - s.top - 3));
+    const thr = clamp(0.4 / (SET.integrity * INTEGRITY_BASE), 0.08, 0.85), W = Math.min(FH, Math.max(4, s.base - s.top - 3));
     const ratios = []; let sum = 0, lost = 0, lostQ = [];
     for (let y = s.base - 1; y >= s.top + 3; y--) {
       const i0 = s.init[y - s.top];
@@ -4571,9 +4573,9 @@ function attackState(f, o) {
       if (canHit(o)) {
         a.hit = true;
         const h = { dmg: val(d.dmg, a.c), kbx: val(d.kbx, a.c) * f.facing, kby: val(d.kby, a.c), hs: Math.round(val(d.hs, a.c)), stun: Math.round(val(d.stun, a.c)), gb: d.gb && a.c >= 0.98 };
-        if (a.aimAng != null && Math.abs(a.aimAng) > 0.25) { // knock them along the aim line
-          const k = Math.abs(h.kbx), cs = Math.cos(a.aimAng), sn = Math.sin(a.aimAng);
-          h.kbx = f.facing * (k * cs - h.kby * sn * 0.5); h.kby = k * sn + h.kby * cs;
+        if (a.aimAng != null) { // you fly the way the punch was going (a touch of lift so a level hit skims over the ground)
+          const k = Math.hypot(h.kbx, h.kby), ang = a.aimAng - 0.12;
+          h.kbx = f.facing * k * Math.cos(ang); h.kby = k * Math.sin(ang);
         }
         comboBoost(f, a, d, h, o);
         applyHit(f, o, h, o.x - f.facing * 8, clamp((r[1] + r[3]) / 2, o.y - o.h, o.y));
@@ -4611,8 +4613,8 @@ function comboBoost(f, a, d, h, o) {
       addText(`x${n} FINISHER!`, o.x, o.y - 95, f.skin.aura);
       f.chain = 0; f.chainT = 0;
     } else {
-      h.kbx *= 0.35 / Math.max(1, SET.knockback); // combo hits only nudge them (whatever the knockback setting), so the next hit still connects
-      if (o.onGround || f.onGround) h.kby = Math.max(h.kby * 0.25 / Math.max(1, SET.knockback), -2.5); // ...and don't pop them up over the next punch
+      h.kbx *= 0.35 / Math.max(1, (SET.knockback * KNOCKBACK_BASE)); // combo hits only nudge them (whatever the knockback setting), so the next hit still connects
+      if (o.onGround || f.onGround) h.kby = Math.max(h.kby * 0.25 / Math.max(1, (SET.knockback * KNOCKBACK_BASE)), -2.5); // ...and don't pop them up over the next punch
       f.chain = n; f.chainT = 45;
       if (n >= 2) addText(`x${n}`, o.x + rand(-12, 12), o.y - 80, '255,230,170');
     }
@@ -5451,7 +5453,7 @@ function heroLanding(f, v) {
   if (justChecked) { /* the body-check already landed */ }
   else if (canHit(o) && Math.abs(o.x - f.x) < 34 && Math.abs(o.y - f.y) < 80) { // came down right on top of them
     const d = Math.sign(o.x - f.x) || f.facing;
-    applyHit(f, o, { dmg: Math.min(260, 20 + 5 * v * SET.momentum), kbx: d * 2, kby: clamp(14 + v * 0.75, 16, 70), hs: Math.round(10 + 6 * s), stun: 30, gb: true, proj: true }, o.x, o.y - 40);
+    applyHit(f, o, { dmg: Math.min(260, 20 + 5 * v * (SET.momentum * MOMENTUM_BASE)), kbx: d * 2, kby: clamp(14 + v * 0.75, 16, 70), hs: Math.round(10 + 6 * s), stun: 30, gb: true, proj: true }, o.x, o.y - 40);
     stompFx(f, o, v);
   } else if (canHit(o) && Math.abs(o.x - f.x) < 60 + 160 * s && Math.abs(o.y - f.y) < 90 + 30 * s) {
     const d = Math.sign(o.x - f.x) || f.facing;
@@ -5467,11 +5469,11 @@ function bodyChecks() {
     f.lastBodyHit = frame; o.lastBodyHit = frame; // the victim can't instantly body-check you back
     const ux = f.vx / sp, uy = f.vy / sp;
     if (f.state === 'free' && uy > 0.6) { // coming down on top of them: a stomp
-      applyHit(f, o, { dmg: Math.min(260, 20 + 5 * sp * SET.momentum), kbx: (Math.sign(o.x - f.x) || f.facing) * 2, kby: clamp(14 + sp * 0.75, 16, 70), hs: Math.round(10 + sp * 0.15), stun: 30, gb: true, proj: true }, o.x, o.y - 50);
+      applyHit(f, o, { dmg: Math.min(260, 20 + 5 * sp * (SET.momentum * MOMENTUM_BASE)), kbx: (Math.sign(o.x - f.x) || f.facing) * 2, kby: clamp(14 + sp * 0.75, 16, 70), hs: Math.round(10 + sp * 0.15), stun: 30, gb: true, proj: true }, o.x, o.y - 50);
       stompFx(f, o, sp);
       f.vy = -8; f.vx *= 0.5; // spring off them
     } else {
-      applyHit(f, o, { dmg: (sp - 12) * 3.5 * SET.momentum, kbx: f.vx * 0.8 * Math.min(1.5, SET.momentum), kby: f.vy * 0.8 * Math.min(1.5, SET.momentum) - 3, hs: Math.round(5 + sp * 0.2), stun: 24, proj: true }, o.x - ux * 12, o.y - 30 - uy * 12);
+      applyHit(f, o, { dmg: (sp - 12) * 3.5 * (SET.momentum * MOMENTUM_BASE), kbx: f.vx * 0.8 * Math.min(1.5, (SET.momentum * MOMENTUM_BASE)), kby: f.vy * 0.8 * Math.min(1.5, (SET.momentum * MOMENTUM_BASE)) - 3, hs: Math.round(5 + sp * 0.2), stun: 24, proj: true }, o.x - ux * 12, o.y - 30 - uy * 12);
       f.vx *= 0.5; f.vy *= 0.5;
       if (sp > 22) addText('BODY CHECK', o.x, o.y - 95, f.skin.aura);
     }
@@ -5537,13 +5539,13 @@ function impactPoses(a, o) {
   }
 }
 function applyHit(a, o, h, hx, hy) {
-  const kw = SET.knockback * o.ch.weight * a.ch.kb; // settings, the target's weight, the attacker's strength
+  const kw = (SET.knockback * KNOCKBACK_BASE) * o.ch.weight * a.ch.kb; // settings, the target's weight, the attacker's strength
   h = Object.assign({}, h, { dmg: h.dmg * SET.damage * a.ch.dmg, kbx: h.kbx * kw, kby: h.kby * kw });
   // momentum: moving attacks hit harder and carry the attacker's velocity into the target
   if (!h.proj) {
     const mom = Math.max(Math.hypot(a.vx, a.vy), a.atk ? a.atk.mom || 0 : 0, a.state === 'rush' && a.rush ? a.rush.sp : 0);
     // keeps scaling with speed: ~1.2x at 10, ~1.7x at 20, ~2.2x at 30, up to 3x at 46+
-    const m = Math.min(1 + 3.5 * SET.momentum, 1 + Math.max(0, mom - 6) * 0.05 * SET.momentum); // Momentum setting scales this; no low ceiling: faster always hurts more
+    const m = Math.min(1 + 3.5 * (SET.momentum * MOMENTUM_BASE), 1 + Math.max(0, mom - 6) * 0.05 * (SET.momentum * MOMENTUM_BASE)); // Momentum setting scales this; no low ceiling: faster always hurts more
     if (m > 1.02) {
       const km = 1 + (m - 1) * 0.6;
       h = Object.assign({}, h);
@@ -5601,7 +5603,7 @@ function applyHit(a, o, h, hx, hy) {
   const sp = Math.hypot(o.vx, o.vy);
   if (sp >= LAUNCH || killed) {
     o.state = 'launched'; o.t = 0; o.slams = 0;
-    o.tumble = Math.round(20 + clamp((sp / Math.max(1, SET.knockback) - 12) * 2.2, 0, 50)); // judged before the knockback setting
+    o.tumble = Math.round(20 + clamp((sp / Math.max(1, (SET.knockback * KNOCKBACK_BASE)) - 12) * 2.2, 0, 50)); // judged before the knockback setting
     if (o.rag) ragKick(o, o.vx, o.vy); else { ragInit(o, o.vx, o.vy); o.pursued = false; } // a fresh launch can be chased
   } else { o.state = 'hitstun'; o.stun = h.stun; o.t = 0; }
   // hit reaction: the torso and head whip back, limbs jolt
@@ -8532,7 +8534,8 @@ const UPDATES = [
     'Buildings pancake floor by floor, or lean out and topple into their neighbours',
     'Rubble slides into real piles; smashed concrete leaves rebar sticking out',
     'Shockwaves race outward and blow out windows as they arrive; loose glass falls in sheets and bursts',
-    'Destruction and environment damage are stronger by default (what used to be 150% is the new 100%)',
+    'New tuned defaults: destruction, environment damage, knockback, momentum, and 6000 health (every default sits in the middle of its slider)',
+    'Hits launch you the way the punch was going: level punches send people flying sideways through the city',
   ] },
   { date: 'Nov 30, 2026', title: 'Ultimates & feel', changes: [
     'ULTIMATES: fill the meter and press R. Each fighter unleashes their own: a steerable solar beam, lightning lances, a chain of fire pillars, a tsunami, a hurled boulder, colossal wind blades',
