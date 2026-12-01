@@ -44,10 +44,13 @@ const ctx = canvas.getContext('2d');
 let VW = 960, VH = 540;
 
 // ---------------------------------------------------------------- tuning
-const CELL = 4, GW = 3000, GH = 1100;
+const CELL = 4, GW = 3008, GH = 1100; // width is a multiple of the 16-cell occupancy blocks so they wrap cleanly
 const GROUND_ROW = 805;            // where the surface sits; everything below is earth, rock and caves
 const DEEP_ROW = GROUND_ROW + 60;  // below this, rock counts as solidly anchored (keeps structure checks fast) // tall world: room for skyscrapers and sky-high fights
 const WORLD_W = GW * CELL, WORLD_H = GH * CELL;
+// the map wraps around: grid columns and world x are taken modulo the world width
+const WX = x => (x >= 0 && x < GW) ? x : (x % GW + GW) % GW; // fast path: almost every lookup is already in range
+const nearX = (x, ref) => x + Math.round((ref - x) / WORLD_W) * WORLD_W; // the copy of x closest to ref
 const G = 0.55;          // gravity (px/frame^2)
 const WALK = 5.8;
 const SPRINT = 9.5;      // after a ground dash, keep holding the direction
@@ -65,7 +68,8 @@ const SMASH_SPEED = 7;   // moving faster than this smashes furniture you pass t
 
 // ------------------------------------------------------------- materials
 const AIR = 0, DIRT = 1, GRASS = 2, STONE = 3, BRICK = 4, CONCRETE = 5,
-      GLASS = 6, METAL = 7, WOOD = 8, BEDROCK = 9, CRYSTAL = 10, BONE = 11;
+      GLASS = 6, METAL = 7, WOOD = 8, BEDROCK = 9, CRYSTAL = 10, BONE = 11, CAR_R = 12, CAR_B = 13, CAR_Y = 14, CAR_W = 15;
+const CAR_PAINTS = [12, 13, 14, 15];
 const MATS = [
   { hp: 0, c: [0, 0, 0], v: 0 },
   { hp: 1.0, c: [112, 80, 52], v: 16 },   // dirt
@@ -78,9 +82,13 @@ const MATS = [
   { hp: 0.7, c: [146, 102, 58], v: 14 },  // wood
   { hp: Infinity, c: [38, 34, 44], v: 8 }, // bedrock
   { hp: 0.9, c: [158, 118, 236], v: 26, a: 235 }, // crystal
-  { hp: 1.3, c: [222, 210, 180], v: 12 }  // fossil bone
+  { hp: 1.3, c: [222, 210, 180], v: 12 }, // fossil bone
+  { hp: 3.2, c: [178, 38, 34], v: 8 },     // car paint: red
+  { hp: 3.2, c: [40, 82, 168], v: 8 },     // blue
+  { hp: 3.2, c: [222, 176, 36], v: 8 },    // yellow
+  { hp: 3.2, c: [214, 216, 220], v: 6 }    // white
 ];
-const DUSTCOL = [null, '140,110,80', '120,140,90', '170,168,165', '175,115,95', '180,176,170', '210,230,240', '150,150,160', '165,135,95', null, '200,170,255', '225,215,190'];
+const DUSTCOL = [null, '140,110,80', '120,140,90', '170,168,165', '175,115,95', '180,176,170', '210,230,240', '150,150,160', '165,135,95', null, '200,170,255', '225,215,190', null, null, null, null];
 
 // Interior decoration palette (back walls + furniture): no collision, but breakable
 const DECO = [
@@ -148,12 +156,12 @@ function blkCalc(b) {
 }
 // is there anything solid (or, with wet = true, any water) inside this pixel box?
 function areaHas(x0, y0, x1, y1, wet) {
-  if (!wet && (x0 < 0 || x1 >= WORLD_W || y1 >= WORLD_H)) return true; // the world's edges are walls
+  if (!wet && y1 >= WORLD_H) return true; // the bottom of the world is a wall
   if (y1 < 0) return false;
-  const bx0 = Math.max(0, Math.floor(x0 / CELL / BS)), bx1 = Math.min(BW - 1, Math.floor(x1 / CELL / BS));
+  const bx0 = Math.floor(x0 / CELL / BS), bx1 = Math.floor(x1 / CELL / BS);
   const by0 = Math.max(0, Math.floor(y0 / CELL / BS)), by1 = Math.min(BH - 1, Math.floor(y1 / CELL / BS));
   for (let by = by0; by <= by1; by++) for (let bx = bx0; bx <= bx1; bx++) {
-    const b = by * BW + bx; if (blkD[b]) blkCalc(b);
+    const b = by * BW + ((bx >= 0 && bx < BW) ? bx : (bx % BW + BW) % BW); if (blkD[b]) blkCalc(b);
     if (wet ? blkW[b] : blkS[b]) return true;
   }
   return false;
@@ -182,38 +190,39 @@ function paintDeco(i) {
   dData[o + 3] = 0;
 }
 function setCell(x, y, m, s) {
-  if (x < 0 || y < 0 || x >= GW || y >= GH) return;
+  if (y < 0 || y >= GH) return;
+  x = WX(x);
   const i = y * GW + x;
   if (water[i]) displaceWater(i);
   grid[i] = m; shade[i] = s; dmg[i] = 0; loose[i] = 0; paint(i); terrainDirty = true;
 }
 function solidPt(x, y) {
-  if (x < 0 || x >= WORLD_W || y >= WORLD_H) return true;
+  if (y >= WORLD_H) return true;
   if (y < 0) return false;
-  return grid[((y / CELL) | 0) * GW + ((x / CELL) | 0)] !== 0;
+  return grid[((y / CELL) | 0) * GW + WX(Math.floor(x / CELL))] !== 0;
 }
 function rectCount(x0, y0, x1, y1, m) {
-  const gx0 = Math.max(0, Math.floor(x0 / CELL)), gx1 = Math.min(GW - 1, Math.floor((x1 - 0.01) / CELL));
+  const gx0 = Math.floor(x0 / CELL), gx1 = Math.floor((x1 - 0.01) / CELL);
   const gy0 = Math.max(0, Math.floor(y0 / CELL)), gy1 = Math.min(GH - 1, Math.floor((y1 - 0.01) / CELL));
   let n = 0;
-  for (let y = gy0; y <= gy1; y++) for (let x = gx0; x <= gx1; x++) if (grid[y * GW + x] === m) n++;
+  for (let y = gy0; y <= gy1; y++) for (let x = gx0; x <= gx1; x++) if (grid[y * GW + WX(x)] === m) n++;
   return n;
 }
 function rectHas(x0, y0, x1, y1, m) {
-  const gx0 = Math.max(0, Math.floor(x0 / CELL)), gx1 = Math.min(GW - 1, Math.floor((x1 - 0.01) / CELL));
+  const gx0 = Math.floor(x0 / CELL), gx1 = Math.floor((x1 - 0.01) / CELL);
   const gy0 = Math.max(0, Math.floor(y0 / CELL)), gy1 = Math.min(GH - 1, Math.floor((y1 - 0.01) / CELL));
-  for (let y = gy0; y <= gy1; y++) for (let x = gx0; x <= gx1; x++) if (grid[y * GW + x] === m) return true;
+  for (let y = gy0; y <= gy1; y++) for (let x = gx0; x <= gx1; x++) if (grid[y * GW + WX(x)] === m) return true;
   return false;
 }
 function rectSolid(x0, y0, x1, y1) {
   const gx0 = Math.floor(x0 / CELL), gx1 = Math.floor((x1 - 0.01) / CELL);
   let gy0 = Math.floor(y0 / CELL); const gy1 = Math.floor((y1 - 0.01) / CELL);
-  if (gx0 < 0 || gx1 >= GW || gy1 >= GH) return true;
+  if (gy1 >= GH) return true;
   if (gy1 < 0) return false;
   if (gy0 < 0) gy0 = 0;
   for (let y = gy0; y <= gy1; y++) {
     const r = y * GW;
-    for (let x = gx0; x <= gx1; x++) if (grid[r + x]) return true;
+    for (let x = gx0; x <= gx1; x++) if (grid[r + WX(x)]) return true;
   }
   return false;
 }
@@ -678,20 +687,20 @@ function genLevel() {
   for (let k = 0; k < 4; k++) { const hx = rand(60, GW - 60); if (Math.abs(hx - GW / 2) > 200) hills.push([hx, rand(90, 180), rand(5, 14)]); }
   // a big mountain at the far end of the map from the lake
   const lakeLeft = Math.random() < 0.5, MW = Math.floor(rand(520, 600)), MH = rand(440, 540);
-  const mx0 = lakeLeft ? GW - MW : 0, mPeak = mx0 + (lakeLeft ? MW * rand(0.42, 0.55) : MW * rand(0.45, 0.58));
+  const mx0 = lakeLeft ? GW - MW - 70 : 70, mPeak = mx0 + (lakeLeft ? MW * rand(0.42, 0.55) : MW * rand(0.45, 0.58));
   const r1 = rand(0, 6.28), r2 = rand(0, 6.28);
   mountainInfo = { x0: mx0, x1: mx0 + MW, peak: Math.round(mPeak) };
   for (let x = 0; x < GW; x++) {
-    let hgt = 0; for (const [hx, hw, ha] of hills) hgt += ha * Math.exp(-(((x - hx) / hw) ** 2));
+    let hgt = 0; for (const [hx, hw, ha] of hills) { const dh = ((x - hx) % GW + GW * 1.5) % GW - GW / 2; hgt += ha * Math.exp(-((dh / hw) ** 2)); }
     if (x >= mx0 && x < mx0 + MW) { // jagged ridgelines falling away from a summit
       const t = (x - mPeak) / (x < mPeak ? mPeak - mx0 : mx0 + MW - mPeak), u = 1 - Math.min(1, Math.abs(t));
       const edge = Math.min(1, Math.min(x - mx0, mx0 + MW - x) / 40); // blend into the ground at the foot
       hgt += MH * Math.pow(u, 1.35) * (1 + Math.sin(x * 0.045 + r1) * 0.06 + Math.sin(x * 0.13 + r2) * 0.025) * (0.4 + 0.6 * edge) + Math.sin(x * 0.31) * 3 * u;
     }
-    surf[x] = Math.round(base + Math.sin(x * 0.011 + p1) * amp + Math.sin(x * 0.043 + p2) * 2.5 - hgt);
+    surf[x] = Math.round(base + Math.sin(x * (6.2832 * 5 / GW) + p1) * amp + Math.sin(x * (6.2832 * 21 / GW) + p2) * 2.5 - hgt); // periodic: the two ends meet
   }
   for (let x = 0; x < GW; x++) {
-    const dd = 12 + Math.round(Math.sin(x * 0.05 + p2) * 4 + Math.random() * 1.5);
+    const dd = 12 + Math.round(Math.sin(x * (6.2832 * 24 / GW) + p2) * 4 + Math.random() * 1.5);
     for (let y = surf[x]; y < GH; y++) {
       const d = y - surf[x];
       let m = d < 2 ? GRASS : d < dd ? DIRT : STONE;
@@ -700,7 +709,6 @@ function genLevel() {
     }
   }
   for (let x = 0; x < GW; x++) { const t = GH - 4 - Math.round(Math.random() * 1.5); for (let y = t; y < GH; y++) setRaw(x, y, BEDROCK); }
-  for (let y = 0; y < GH; y++) for (let k = 0; k < 3; k++) { setRaw(k, y, BEDROCK); setRaw(GW - 1 - k, y, BEDROCK); }
 
   const s1 = Math.round(GW / 2 - 92), s2 = Math.round(GW / 2 + 92);
   spawnCols = [s1, s2];
@@ -983,6 +991,81 @@ function rebuildBody(b) {
   let wood = 0; for (let li = 0; li < w * h; li++) if (data[li] === WOOD) wood++;
   b.woody = n > 0 && wood / n > 0.5;
 }
+// split a vehicle's cells into n sections along its length (car bodies, fuselage segments, train cars)
+function assignSections(b, n) {
+  b.vehicle = true; b.sec = new Uint8Array(b.w * b.h);
+  for (let li = 0; li < b.w * b.h; li++) b.sec[li] = Math.min(n - 1, Math.floor((li % b.w) / b.w * n));
+}
+// push the skin in where it was hit: cells near the impact shove inward along the blow, compressing
+// and darkening (creased) instead of flying off; glass in the dent shatters, loose interior spills out
+function crumpleBody(b, px, py, dx, dy, e) {
+  if (b.M <= 0 || e < 3) return;
+  const cos = Math.cos(b.a), sin = Math.sin(b.a), rx = px - b.x, ry = py - b.y;
+  const lx = (rx * cos + ry * sin + b.ox) / CELL - 0.5, ly = (-rx * sin + ry * cos + b.oy) / CELL - 0.5;
+  let ldx = dx * cos + dy * sin, ldy = -dx * sin + dy * cos; const dl = Math.hypot(ldx, ldy) || 1; ldx /= dl; ldy /= dl;
+  const R = clamp(2 + e * 0.22, 2.5, 9), depth = clamp(e * 0.14, 1, 5);
+  const list = [];
+  for (let y = Math.max(0, Math.floor(ly - R)); y <= Math.min(b.h - 1, ly + R); y++) for (let x = Math.max(0, Math.floor(lx - R)); x <= Math.min(b.w - 1, lx + R); x++) {
+    const d = Math.hypot(x - lx, y - ly); if (d > R) continue;
+    const li = y * b.w + x;
+    if (b.pr && (b.pr[li] || b.bk[li]) && !b.data[li] && Math.random() < 0.5) { // the interior spills out of the dent
+      const qx = x * CELL + 2 - b.ox, qy = y * CELL + 2 - b.oy;
+      spawnDecoDebris(b.x + qx * cos - qy * sin, b.y + qx * sin + qy * cos, b.pr[li] || b.bk[li], b.vx + ldx * 3 + rand(-2, 2), b.vy + ldy * 3 - rand(0, 2));
+      b.pr[li] = 0; b.bk[li] = 0;
+    }
+    if (b.data[li]) list.push([li, x, y, d]);
+  }
+  list.sort((p, q) => (q[1] * ldx + q[2] * ldy) - (p[1] * ldx + p[2] * ldy)); // deepest first, so cells have somewhere to go
+  let glass = 0;
+  for (const [li, x, y, d] of list) {
+    const m = b.data[li];
+    if (m === GLASS) { glass++; const qx = x * CELL + 2 - b.ox, qy = y * CELL + 2 - b.oy; if (Math.random() < 0.6) spawnDebris(b.x + qx * cos - qy * sin, b.y + qx * sin + qy * cos, GLASS, 0, b.vx + ldx * rand(2, 6) + rand(-2, 2), b.vy + ldy * rand(2, 6) - rand(0, 3)); b.data[li] = 0; continue; }
+    const k = Math.round(depth * (1 - d / R)); if (k < 1) { b.sh[li] = clamp(b.sh[li] - 6, -120, 120); continue; }
+    const tx = Math.round(x + ldx * k), ty = Math.round(y + ldy * k);
+    if (tx < 0 || ty < 0 || tx >= b.w || ty >= b.h) continue;
+    const ti = ty * b.w + tx;
+    if (!b.data[ti]) { b.data[ti] = m; b.sh[ti] = clamp(b.sh[li] - 16 + (rand(-6, 6) | 0), -120, 120); if (b.sec) b.sec[ti] = b.sec[li]; b.data[li] = 0; if (b.pr) { b.pr[ti] = 0; b.bk[ti] = 0; } }
+    else if (Math.random() < 0.35) b.data[li] = 0; // squashed flat into the panel behind it
+    else b.sh[li] = clamp(b.sh[li] - 10, -120, 120);
+  }
+  if (glass) Sfx.glass();
+  if (b.car) { if (e > 8) stopCar(b); b.car.dmg += e; if (b.car.dmg > 55 && !b.car.burn && !b.car.boomed) igniteCar(b, Math.floor(rand(90, 160))); }
+  for (let i = 0; i < Math.min(16, 3 + e * 0.4); i++) addSpark(px, py, -ldx * rand(1, 4) + rand(-4, 4) + b.vx * 0.5, -ldy * rand(1, 4) - rand(0, 3) + b.vy * 0.5, rand(8, 18), '255,210,140');
+  envSfx(px, py, () => Sfx.metal(clamp(e / 35, 0.2, 1)));
+  rebuildBody(b);
+}
+// tear a vehicle apart along its seams instead of along random lines: a moderate hit rips off the
+// section it landed on, a massive one breaks every section loose
+function splitVehicle(b, px, py, imp) {
+  if (!b.sec) return splitBody(b, px, py, imp);
+  if (b.M <= 0) return;
+  const cos = Math.cos(b.a), sin = Math.sin(b.a), hit = bodyLocal(b, px, py, cos, sin);
+  const groups = new Map();
+  for (let li = 0; li < b.w * b.h; li++) {
+    if (!b.data[li] && !(b.pr && (b.pr[li] || b.bk[li]))) continue;
+    const sc = b.sec[li]; if (!groups.has(sc)) groups.set(sc, []); groups.get(sc).push(li);
+  }
+  const secs = [...groups.keys()].sort((a, c) => a - c);
+  if (secs.length < 2) { crumpleBody(b, px, py, b.vx || 1, b.vy, imp); return; }
+  let s0 = hit >= 0 ? b.sec[hit] : secs[secs.length >> 1]; if (!groups.has(s0)) s0 = secs[secs.length >> 1];
+  let parts;
+  if (imp > 22) parts = secs.map(k => groups.get(k));
+  else parts = [secs.filter(k => k < s0), [s0], secs.filter(k => k > s0)].filter(g => g.length).map(g => g.flatMap(k => groups.get(k)));
+  if (parts.length < 2) { crumpleBody(b, px, py, b.vx || 1, b.vy, imp); return; }
+  // the seams: sparks, shredded glass and stuff falling out of the torn ends
+  for (let li = 0; li < b.w * b.h; li++) {
+    const x = li % b.w; if (x === 0 || b.sec[li] === b.sec[li - 1]) continue;
+    const qx = x * CELL + 2 - b.ox, qy = ((li / b.w) | 0) * CELL + 2 - b.oy, X = b.x + qx * cos - qy * sin, Y = b.y + qx * sin + qy * cos;
+    if (Math.random() < 0.25) addSpark(X, Y, b.vx + rand(-5, 5), b.vy + rand(-5, 2), rand(10, 22), '255,200,120');
+    if (b.data[li] === GLASS) { spawnDebris(X, Y, GLASS, 0, b.vx + rand(-3, 3), b.vy - rand(0, 3)); b.data[li] = 0; }
+    if (b.pr && (b.pr[li] || b.bk[li]) && Math.random() < 0.4) spawnDecoDebris(X, Y, b.pr[li] || b.bk[li], b.vx + rand(-3, 3), b.vy + rand(-1, 2));
+  }
+  const n0 = bodies.length;
+  for (const g of parts) makeSubBody(b, g, Math.max(4, imp * 0.6), cos, sin);
+  for (let k = n0; k < bodies.length; k++) { bodies[k].wreck = b.wreck; bodies[k].crashing = b.crashing; }
+  b.M = 0;
+  envSfx(px, py, () => { Sfx.metal(1); Sfx.crumble(0.6); }); shakeAt(8, px, py);
+}
 function bodyLocal(b, px, py, cos, sin) {
   const dx = px - b.x, dy = py - b.y;
   const qx = dx * cos + dy * sin, qy = -dx * sin + dy * cos;
@@ -1060,7 +1143,8 @@ function bodyImpactAt(b, c, imp) {
   const sev = clamp(sm * imp / 600, 0, 1.5); // impact severity ~ momentum: big AND fast
   if (sev > 0.25) groundSlam(b, c, imp, sev);
   else carve(c.px, c.py, r, pow, { debris: 0.3, out: 2 + imp * 0.3, vy: -imp * 0.3, frag: 0.3 });
-  crumbleBody(b, c.px, c.py, r * 0.75, b.vx * 0.5, -imp * 0.3);
+  if (b.vehicle) crumpleBody(b, c.px, c.py, c.nx, c.ny, imp * 1.6);
+  else crumbleBody(b, c.px, c.py, r * 0.75, b.vx * 0.5, -imp * 0.3);
   const nd = Math.min(14, 2 + (sm * imp * 0.02) | 0);
   for (let k = 0; k < nd; k++) addDust(c.px + rand(-r, r), c.py - rand(0, 10), rand(-4, 4) * (1 + imp * 0.05), rand(-2, 0), rand(14, 34), rand(60, 130), '155,142,128');
   shakeAt(clamp(sm * imp * 0.012, 1, 18), c.px, c.py);
@@ -1075,7 +1159,8 @@ function bodyImpactAt(b, c, imp) {
     for (let k = 0; k < 10; k++) { const s = k % 2 ? 1 : -1; addDust(c.px, c.py - 6, s * rand(4, 9), rand(-0.6, 0), rand(16, 28), rand(50, 90), '170,155,140'); }
   } else Sfx.crumble(clamp(m / 2000, 0.15, 0.8));
   // hard impacts crack big pieces apart
-  if (b.M >= 150 && b.gen < 3 && imp > 5 + b.gen * 2.5 && b.age > 4) splitBody(b, c.px, c.py, imp);
+  if (b.vehicle) { if (b.M >= 150 && b.gen < 3 && imp > 9 + b.gen * 3 && b.age > 4) splitVehicle(b, c.px, c.py, imp * 1.3); }
+  else if (b.M >= 150 && b.gen < 3 && imp > 5 + b.gen * 2.5 && b.age > 4) splitBody(b, c.px, c.py, imp);
 }
 // A heavy piece of building slamming down hard: it craters the ground along its whole landing edge,
 // throws earth and rock up and out, splits fissures through the ground, and the shockwave staggers fighters.
@@ -1172,10 +1257,12 @@ function makeSubBody(b, lis, imp, cos, sin) {
   const w = x1 - x0 + 1, h = y1 - y0 + 1;
   const data = new Uint8Array(w * h), sh = new Int8Array(w * h);
   const bk = b.pr ? new Uint8Array(w * h) : null, pr = b.pr ? new Uint8Array(w * h) : null, dsh = b.pr ? new Int8Array(w * h) : null;
+  const sec = b.sec ? new Uint8Array(w * h) : null;
   for (const li of lis) {
     const nli = (((li / b.w) | 0) - y0) * w + ((li % b.w) - x0);
     data[nli] = b.data[li]; sh[nli] = b.sh[li];
     if (pr) { pr[nli] = b.pr[li]; bk[nli] = b.bk[li]; dsh[nli] = b.dsh[li]; }
+    if (sec) sec[nli] = b.sec[li];
   }
   const qx = sx - b.ox, qy = sy - b.oy;
   const X = b.x + qx * cos - qy * sin, Y = b.y + qx * sin + qy * cos;
@@ -1184,12 +1271,14 @@ function makeSubBody(b, lis, imp, cos, sin) {
   const nb = {
     w, h, data, sh, bk, pr, dsh, ox: sx - x0 * CELL, oy: sy - y0 * CELL, a: b.a, x: X, y: Y,
     vx: b.vx - b.av * ey + ex / el * sep, vy: b.vy + b.av * ex + ey / el * sep - rand(0, 1),
-    av: b.av + rand(-0.02, 0.02), rest: 0, age: 0, hit: [b.hit[0], b.hit[1]], cd: 8, gen: b.gen + 1, slowed: b.slowed
+    av: b.av + rand(-0.02, 0.02), rest: 0, age: 0, hit: [b.hit[0], b.hit[1]], cd: 8, gen: b.gen + 1, slowed: b.slowed,
+    sec, vehicle: b.vehicle, carPaint: b.carPaint, thrownBy: b.thrownBy // pieces of a thrown thing still count as thrown
   };
   rebuildBody(nb);
   bodies.push(nb);
 }
 function bodyVsFighter(b, f) {
+  if (b.car && b.car.drive && carHidden(b)) return;
   if (b.isBoat && Math.hypot(f.vx, f.vy) < 8) return; // you can wade past the boat; you only smash it at speed
   const cx = f.x, cy = f.y - f.h / 2;
   if (Math.abs(cx - b.x) > b.rad + 40 || Math.abs(cy - b.y) > b.rad + 40) return;
@@ -1198,6 +1287,7 @@ function bodyVsFighter(b, f) {
   for (let y = f.y - f.h + 2; y < f.y; y += CELL) for (let x = f.x - f.w / 2 + 2; x < f.x + f.w / 2; x += CELL) {
     const li = bodyLocal(b, x, y, cos, sin);
     if (li < 0 || !b.data[li]) continue;
+    if (b.vehicle) { hit++; continue; } // metal: handled below (it dents rather than vanishes)
     if (Math.random() < 0.5) spawnDebris(x, y, b.data[li], b.sh[li], b.vx + rand(-4, 4), b.vy * rand(0.2, 0.6));
     b.data[li] = 0; hit++;
   }
@@ -1213,12 +1303,16 @@ function bodyVsFighter(b, f) {
     envSfx(f.x, f.y, () => { Sfx.crumble(clamp(fsp / 30, 0.3, 1)); });
     if (b.M <= 0) return;
   }
-  if (b.train && Math.hypot(f.vx, f.vy) > 22) { derailTrain(b, 'DERAILED!'); splitBody(b, f.x, f.y - 30, 10); if (b.M <= 0) return; }
-  if (b.plane != null || b.wreck || b.train) {
-    const fsp = Math.hypot(f.vx, f.vy);
+  if (b.train && Math.hypot(f.vx, f.vy) > 22) { derailTrain(b, 'DERAILED!'); splitVehicle(b, f.x, f.y - 30, 12); if (b.M <= 0) return; }
+  if (b.plane != null || b.wreck || b.train || b.vehicle) {
+    const fsp = Math.hypot(f.vx - b.vx, f.vy - b.vy);
     f.vx *= 0.97; f.vy *= 0.97;
     rebuildBody(b);
-    if (fsp > 8) crumbleBody(b, f.x, f.y - 30, clamp(10 + fsp * 0.6, 12, 60), f.vx * 0.45, f.vy * 0.45 - 1); // tear a hole on the way through
+    if (b.vehicle && fsp > 5 && frame - (b.dentT || -99) > 3) { // dent it, and at speed punch through with the edges peeled back
+      b.dentT = frame;
+      crumpleBody(b, f.x, f.y - 30, f.vx - b.vx, f.vy - b.vy, fsp);
+      if (fsp > 15) crumbleBody(b, f.x, f.y - 30, clamp(6 + fsp * 0.35, 8, 26), f.vx * 0.3, f.vy * 0.3 - 1);
+    } else if (!b.vehicle && fsp > 8) crumbleBody(b, f.x, f.y - 30, clamp(10 + fsp * 0.6, 12, 60), f.vx * 0.45, f.vy * 0.45 - 1); // tear a hole on the way through
     if (b.fly && hit > 3 && fsp > 12) {
       if (fsp > 24 && b.M > 500) { breakAircraft(b, f.x, f.y - 30, fsp * 0.35, b.plane === 0 ? 'MAYDAY!' : 'GOING DOWN!'); return; }
       crashAircraft(b, b.plane === 0 ? 'MAYDAY!' : 'GOING DOWN!');
@@ -1265,12 +1359,12 @@ function settleBody(b) {
     const px = b.x + qx * cos - qy * sin, py = b.y + qx * sin + qy * cos;
     x0 = Math.min(x0, px); x1 = Math.max(x1, px); y0 = Math.min(y0, py); y1 = Math.max(y1, py);
   }
-  const gx0 = Math.max(0, Math.floor(x0 / CELL)), gx1 = Math.min(GW - 1, Math.floor(x1 / CELL));
+  const gx0 = Math.floor(x0 / CELL), gx1 = Math.floor(x1 / CELL);
   const gy0 = Math.max(0, Math.floor(y0 / CELL)), gy1 = Math.min(GH - 1, Math.floor(y1 / CELL));
   for (let gy = gy0; gy <= gy1; gy++) for (let gx = gx0; gx <= gx1; gx++) {
     const li = bodyLocal(b, gx * CELL + 2, gy * CELL + 2, cos, sin);
     if (li < 0) continue;
-    const i = gy * GW + gx;
+    const i = gy * GW + WX(gx);
     if (b.data[li]) { if (!grid[i]) { if (water[i]) displaceWater(i); grid[i] = b.data[li]; shade[i] = clamp(b.sh[li] - 6, -120, 120); dmg[i] = 60; loose[i] = 1; paint(i); prop[i] = 0; } }
     else if (b.pr && !grid[i]) {
       if (b.pr[li] && !prop[i]) prop[i] = b.pr[li];
@@ -1291,7 +1385,41 @@ function breakBoat(b, px, py, imp) {
   for (let i = 0; i < 26; i++) spawnDecoDebris(px + rand(-30, 30), py + rand(-20, 20), Math.random() < 0.5 ? D_WOOD_L : D_WOOD_D, rand(-7, 7), rand(-9, -2));
   envSfx(px, py, () => { Sfx.crumble(1); Sfx.boom(0.4); });
 }
-const wetAt = (x, y) => { const gx = (x / CELL) | 0, gy = (y / CELL) | 0; if (gx < 0 || gx >= GW || gy < 0 || gy >= GH) return false; const i = gy * GW + gx; return !!water[i] && !grid[i]; };
+const wetAt = (x, y) => { const gx = WX(Math.floor(x / CELL)), gy = (y / CELL) | 0; if (gy < 0 || gy >= GH) return false; const i = gy * GW + gx; return !!water[i] && !grid[i]; };
+// Everything near the action keeps plain coordinates; anything that has drifted more than half a world
+// from the camera (always far off-screen) is moved round by one world width.
+function shiftFighter(f, d) {
+  f.x += d; if (f.jx != null) f.jx += d;
+  const seen = new Set(), mv = (a, both) => { if (!a || seen.has(a)) return; seen.add(a); a[0] += d; if (both && a.length > 2) a[2] += d; };
+  if (f.joints) for (const k in f.joints) mv(f.joints[k]);
+  if (f.rag) { for (const k in f.rag.p) mv(f.rag.p[k]); for (const k in f.rag.q) mv(f.rag.q[k]); }
+  for (const tr of f.trail || []) for (const k in tr.j) mv(tr.j[k]);
+  for (const r of f.ribbon || []) mv(r);
+  for (const b of f.band || []) mv(b, true);
+}
+function wrapWorld() {
+  const W = WORLD_W;
+  if (cam.x >= W || cam.x < 0) { // the camera has gone round: bring the whole scene round with it
+    const d = cam.x >= W ? -W : W;
+    cam.x += d;
+    for (const f of fighters) shiftFighter(f, d);
+    for (const b of bodies) b.x += d;
+  }
+  const lo = cam.x - W / 2, fix = x => x < lo ? W : x >= lo + W ? -W : 0;
+  if (fighters.length === 2) { // the two fighters are always the short way round from each other
+    const [a, b] = fighters, d0 = fix(a.x); if (d0) shiftFighter(a, d0);
+    const d1 = a.x - b.x > W / 2 ? W : b.x - a.x > W / 2 ? -W : 0; if (d1) shiftFighter(b, d1);
+  } else for (const f of fighters) { const d = fix(f.x); if (d) shiftFighter(f, d); }
+  for (const b of bodies) { const d = fix(b.x); if (d) b.x += d; }
+  for (const p of parts) { const d = fix(p.x); if (d) p.x += d; }
+  for (const p of projs) { const d = fix(p.x); if (d) p.x += d; }
+  for (const t of texts) { const d = fix(t.x); if (d) t.x += d; }
+  for (const R of ruptures) { const d = fix(R.x); if (d) R.x += d; }
+  for (const H of hazards) { const d = fix(H.x); if (d) { H.x += d; if (H.pts) for (const pt of H.pts) pt[0] += d; if (H.gx != null) H.gx += d / CELL; } }
+  for (const c of civs) { const d = fix(c.x); if (d) { c.x += d; if (c.pts) for (const p of c.pts) { p.x += d; p.px += d; } } else if (c.pts) { const d2 = fix(c.pts[2].x); if (d2) for (const p of c.pts) { p.x += d2; p.px += d2; } } }
+  for (const b of blood) { const d = fix(b.x); if (d) b.x += d; }
+  for (const q of lakeLife.fish) { const d = fix(q.x); if (d) q.x += d; }
+}
 function updateLakeLife() {
   const L = lakeLife;
   const cab = lakeInfo && lakeInfo.cabin;
@@ -1304,7 +1432,7 @@ function updateLakeLife() {
   for (const w of L.weeds) {
     w.bend *= 0.95;
     for (const f of fighters) {
-      const dx = w.x - f.x, dy = (w.y - w.n * 2.5) - (f.y - 30);
+      const dx = nearX(w.x, f.x) - f.x, dy = (w.y - w.n * 2.5) - (f.y - 30);
       if (Math.abs(dx) < 50 && Math.abs(dy) < w.n * 3 + 40) {
         const sp = Math.hypot(f.vx, f.vy);
         w.bend += clamp(f.vx * 0.04, -0.3, 0.3); w.bend = clamp(w.bend, -2, 2);
@@ -1351,10 +1479,11 @@ function drawLakeLife(z) {
   const hw = VW / 2 / z + 60, hh = VH / 2 / z + 60, t = frame / 60;
   ctx.save(); ctx.lineCap = 'round';
   for (const w of L.weeds) {
-    if (Math.abs(w.x - cam.x) > hw || Math.abs(w.y - cam.y) > hh + 100) continue;
+    const wx = nearX(w.x, cam.x);
+    if (Math.abs(wx - cam.x) > hw || Math.abs(w.y - cam.y) > hh + 100) continue;
     ctx.strokeStyle = `rgb(${w.col})`; ctx.lineWidth = 2.5;
-    ctx.beginPath(); ctx.moveTo(w.x, w.y);
-    let x = w.x, y = w.y;
+    ctx.beginPath(); ctx.moveTo(wx, w.y);
+    let x = wx, y = w.y;
     for (let i = 1; i <= w.n; i++) {
       const sway = Math.sin(t * 1.4 + w.ph + i * 0.45) * 0.35 + w.bend * 0.5;
       x += Math.sin(sway) * 5 * (i / w.n + 0.3); y -= 5;
@@ -1397,7 +1526,7 @@ function spawnCivs() {
   const n = Math.round(SET.civs);
   for (let tries = 0; civs.length < n && tries < n * 60; tries++) {
     const gx = 30 + ((Math.random() * (GW - 60)) | 0);
-    if (spawnCols.some(c => Math.abs(gx - c) < 40)) continue;
+    if (spawnCols.some(c => Math.abs(gx - WX(c)) < 40) || !cityCol(gx)) continue; // city folk: not up the mountain or in the lake
     const spots = [];
     for (let y = 40; y < GH - 8; y++) {
       const i = y * GW + gx;
@@ -1499,12 +1628,12 @@ function updateCivs() {
     const b = blood[k];
     b.vy = Math.min(b.vy + G * 0.8, 16); b.vx *= 0.99;
     const nx = b.x + b.vx, ny = b.y + b.vy, gx = (nx / CELL) | 0, gy = (ny / CELL) | 0;
-    if (gx < 0 || gx >= GW || gy >= GH) { blood.splice(k, 1); continue; }
+    if (gy >= GH) { blood.splice(k, 1); continue; }
     if (gy < 0) { b.x = nx; b.y = ny; continue; }
-    const i = gy * GW + gx;
+    const i = gy * GW + WX(gx);
     if (water[i]) { blood.splice(k, 1); continue; }
     if (grid[i]) {
-      const j = ((b.y / CELL) | 0) * GW + ((b.x / CELL) | 0);
+      const j = ((b.y / CELL) | 0) * GW + WX((b.x / CELL) | 0);
       for (const q of [i, i - GW, j]) if (q >= 0 && q < N && grid[q]) { stain[q] = Math.min(235, stain[q] + 70); paint(q); }
       if (Math.random() < 0.5 && gx + 1 < GW && grid[i + 1]) { stain[i + 1] = Math.min(235, stain[i + 1] + 40); paint(i + 1); }
       soaked = true; blood.splice(k, 1); continue;
@@ -1533,6 +1662,7 @@ function updateLivingCiv(c, loud) {
   for (const p of projs) if (Math.abs(p.x - c.x) < (p.r || 10) + 12 && p.y > c.y - c.h - (p.r || 10) && p.y < c.y + (p.r || 10)) { killCiv(c, (p.vx || 0) * 0.6, (p.vy || 0) * 0.6 - 4, 30); return; }
   for (const b of bodies) {
     if (b.M < 6 || Math.abs(b.x - c.x) > b.rad + 12 || Math.abs(b.y - (c.y - c.h / 2)) > b.rad + c.h / 2 + 8) continue;
+    if (b.car && b.car.drive && carHidden(b)) continue;
     const sp = Math.hypot(b.vx, b.vy) + Math.abs(b.av) * b.rad;
     if (sp < 2.2) continue;
     const cos = Math.cos(b.a), sin = Math.sin(b.a);
@@ -1555,13 +1685,14 @@ function updateLivingCiv(c, loud) {
     if (up <= 3 && (c.onGround || inWater)) c.y -= up * CELL;
     else { nx = c.x; c.vx = 0; if (!run || Math.random() < 0.02) c.dir = -c.dir; }
   }
-  // calm people don't walk off ledges or into the lake
+  // calm people don't walk off ledges or into the lake, and don't wander off up the mountain
+  if (!run && c.onGround && !inWater && !c.fisher && !cityCol(WX(Math.floor((nx + c.dir * 10) / CELL)))) { c.dir = -c.dir; c.vx = 0; nx = c.x; }
   if (!run && c.onGround && !inWater) {
     const ax = nx + c.dir * 10;
     let drop = 0; while (drop < 10 && !solidPt(ax, c.y + 2 + drop * CELL)) drop++;
     if (drop >= 10 || wetAt(ax, c.y + 2)) { c.dir = -c.dir; c.vx = 0; nx = c.x; }
   }
-  c.x = clamp(nx, 16, WORLD_W - 16);
+  c.x = nx;
   let ny = c.y + c.vy;
   if (c.vy >= 0 && solidPt(c.x, ny)) {
     if (c.vy > 17) { c.y = ny - 2; killCiv(c, c.vx, -c.vy * 0.2, c.vy * 1.2); return; } // a long fall
@@ -1605,6 +1736,11 @@ function updateRagdoll(c) {
 // dead bodies still get knocked around by fighters and wreckage
 function civHits(c) {
   const P = c.pts[2];
+  if (c.thrownBy != null) {
+    const sp = Math.hypot(P.x - P.px, P.y - P.py), t = fighters[c.thrownBy];
+    for (const fi of fighters) if (fi.idx !== c.thrownBy && sp > 8 && canHit(fi) && Math.abs(fi.x - P.x) < 30 && P.y > fi.y - fi.h - 10 && P.y < fi.y + 10) { applyHit(t, fi, { dmg: 40, kbx: (P.x - P.px) * 0.8, kby: (P.y - P.py) * 0.6 - 4, hs: 6, stun: 24, proj: true }, P.x, P.y); c.thrownBy = null; addText('HUMAN MISSILE', P.x, P.y - 60, '255,200,140'); }
+    if (sp < 3) c.thrownBy = null;
+  }
   for (const f of fighters) {
     const sp = Math.hypot(f.vx, f.vy);
     if (sp > 4 && Math.abs(f.x - P.x) < 30 && P.y > f.y - f.h - 10 && P.y < f.y + 10) hitCorpse(c, f.vx * 0.8, f.vy * 0.8 - 2, sp, f.x, f.y - 30);
@@ -1730,9 +1866,8 @@ function buildUnderground() {
   // --- the tunnel: concrete lining, a steel rail, grimy walls with lamps and cables
   for (let x = 0; x < GW; x++) {
     for (let y = top; y < rail; y++) { ugClear(x, y); ugBack(x, y, D_TUNNEL, ((x * 7 + y * 3) % 9) - 4); }
-    for (let y = top - 3; y < top; y++) if (x > 2 && x < GW - 3) setRaw(x, y, CONCRETE);
-    if (x > 2 && x < GW - 3) { setRaw(x, rail, METAL); for (let y = rail + 1; y < rail + 4; y++) setRaw(x, y, CONCRETE); }
-    else for (let y = rail; y < rail + 4; y++) setRaw(x, y, BEDROCK);
+    for (let y = top - 3; y < top; y++) setRaw(x, y, CONCRETE);
+    setRaw(x, rail, METAL); for (let y = rail + 1; y < rail + 4; y++) setRaw(x, y, CONCRETE); // one unbroken loop of track
     ugBack(x, top + 6, D_METAL, -20);
     if (x % 48 < 3) for (let y = top + 1; y < top + 3; y++) ugBack(x, y, D_LAMP);
   }
@@ -1870,7 +2005,7 @@ function buildUnderground() {
   }
 }
 function spawnTrain(dir) {
-  const rail = subway.rail, cells = [], decos = [], CAR = 112, gap = 5, L = CAR * 2 + gap, x0 = dir > 0 ? -L - 30 : GW + 30;
+  const rail = subway.rail, cells = [], decos = [], CAR = 112, gap = 5, L = CAR * 2 + gap, cg = Math.round(cam.x / CELL), x0 = cg + Math.round(GW / 2) - Math.round(L / 2) + (dir > 0 ? -400 : 400);
   for (let car = 0; car < 2; car++) {
     const cx0 = car * (CAR + gap);
     for (let lx = 0; lx < CAR; lx++) for (let ly = 0; ly < 29; ly++) {
@@ -1891,7 +2026,8 @@ function spawnTrain(dir) {
   }
   const b = makeBodyCells(cells, 0, 0, 0, 0, decos);
   b.cd = 0; b.train = { vx: dir * 9.5, y: b.y, M0: b.M, half: L * CELL / 2, honked: false };
-  envSfx(dir > 0 ? 40 : WORLD_W - 40, rail * CELL, () => Sfx.horn(0.6));
+  assignSections(b, 4);
+
 }
 function derailTrain(b, why) {
   if (!b.train) return;
@@ -1915,13 +2051,14 @@ function updateUnderground() {
 }
 function gasBlast(p) {
   const R = p.r * 3.4;
+  p.x = nearX(p.x, cam.x);
   carve(p.x, p.y, R, 3.4, { debris: 0.6, out: 9, frag: 0.5, settle: 0.6, scorch: true });
   addFlash(p.x, p.y, R * 3.5, 16, '255,200,90'); impactFx(p.x, p.y, 1, R);
   for (let i = 0; i < 70; i++) { const a = rand(0, 6.28), v = rand(3, 15); addAura(p.x, p.y, Math.cos(a) * v, Math.sin(a) * v - 2, rand(24, 46), Math.random() < 0.5 ? '255,180,60' : '255,90,30', rand(8, 18)); }
   smokeBurst(p.x, p.y, 12, R * 0.7, 0, -3, 46);
   shakeAt(16, p.x, p.y); camKick = Math.max(camKick, 0.08);
   envSfx(p.x, p.y, () => { Sfx.boom(1); Sfx.rumble(0.8); });
-  for (const f of fighters) { const d = Math.hypot(f.x - p.x, f.y - 30 - p.y); if (d < R * 2 && !f.ko) envLaunch(f, Math.sign(f.x - p.x || 1) * 15 * (1 - d / (R * 2.2)), -12, 14); }
+  for (const f of fighters) { const qx = nearX(p.x, f.x), d = Math.hypot(f.x - qx, f.y - 30 - p.y); if (d < R * 2 && !f.ko) envLaunch(f, Math.sign(f.x - qx || 1) * 15 * (1 - d / (R * 2.2)), -12, 14); }
   addText('GAS POCKET!', p.x, p.y - 60, '230,240,140');
 }
 // crystal glow and gas haze, drawn just over the terrain
@@ -1930,18 +2067,20 @@ function drawUnderglow(z) {
   const hw = VW / 2 / z + 200, hh = VH / 2 / z + 200, t = frame / 60;
   ctx.save(); ctx.globalCompositeOperation = 'lighter';
   for (const c of crystals) {
-    if (c.left <= 0.02 || Math.abs(c.x - cam.x) > hw || Math.abs(c.y - cam.y) > hh) continue;
+    const cx = nearX(c.x, cam.x);
+    if (c.left <= 0.02 || Math.abs(cx - cam.x) > hw || Math.abs(c.y - cam.y) > hh) continue;
     const R = 40 + Math.sqrt(c.n0) * 6, a = 0.32 * c.left * (0.8 + Math.sin(t * 1.3 + c.x) * 0.2);
-    const g = ctx.createRadialGradient(c.x, c.y, 2, c.x, c.y, R);
+    const g = ctx.createRadialGradient(cx, c.y, 2, cx, c.y, R);
     g.addColorStop(0, `rgba(${c.tint},${a})`); g.addColorStop(1, `rgba(${c.tint},0)`);
-    ctx.fillStyle = g; ctx.fillRect(c.x - R, c.y - R, R * 2, R * 2);
+    ctx.fillStyle = g; ctx.fillRect(cx - R, c.y - R, R * 2, R * 2);
   }
   for (const p of gasPockets) {
-    if (Math.abs(p.x - cam.x) > hw || Math.abs(p.y - cam.y) > hh) continue;
+    const px = nearX(p.x, cam.x);
+    if (Math.abs(px - cam.x) > hw || Math.abs(p.y - cam.y) > hh) continue;
     const a = 0.22 + Math.sin(t * 2 + p.ph) * 0.06 + (p.fuse > 0 ? 0.3 : 0);
-    const g = ctx.createRadialGradient(p.x, p.y, 2, p.x, p.y, p.r * 1.5);
+    const g = ctx.createRadialGradient(px, p.y, 2, px, p.y, p.r * 1.5);
     g.addColorStop(0, `rgba(190,230,90,${a})`); g.addColorStop(1, 'rgba(190,230,90,0)');
-    ctx.fillStyle = g; ctx.beginPath(); ctx.ellipse(p.x, p.y, p.r * 1.5, p.r * 1.05, 0, 0, 6.2832); ctx.fill();
+    ctx.fillStyle = g; ctx.beginPath(); ctx.ellipse(px, p.y, p.r * 1.5, p.r * 1.05, 0, 0, 6.2832); ctx.fill();
   }
   ctx.restore();
 }
@@ -2001,6 +2140,182 @@ function buildLakeside(side) {
   for (let y = F - 14; y < F - 8; y++) P(cx1 - 9, y, D_METAL); // stove pipe
   for (let x = cx0 + 15; x < cx0 + 18; x++) for (let y = F - 16; y < F - 11; y++) P(x, y, D_ART); // a painting of a fish, probably
   L.cabin = { x0: cx0, x1: cx1, chim: (cx0 + 10.5) * CELL, chimY: (top - 18) * CELL };
+}
+// ============================================================ traffic
+// Cars cruise the streets (drawn in front of the buildings, like the near lane of a road). Anything that
+// hits one hard knocks it out of traffic and it becomes a real wreck; enough damage and it catches fire
+// and blows up, which can set off the cars around it.
+function carCells(dir, paint) {
+  const cells = [], decos = [], L = 36;
+  const put = (x, y, m, sh) => cells.push([dir > 0 ? x : L - 1 - x, y, m, sh]);
+  const deco = (x, y, bk, pr) => decos.push([dir > 0 ? x : L - 1 - x, y, bk, pr, 0]);
+  const wheels = [8, 27];
+  for (let y = 5; y < 11; y++) for (let x = 0; x < L; x++) {
+    if (y >= 8 && wheels.some(w => Math.hypot(x - w, y - 11.5) < 4)) continue; // wheel arches
+    if ((x === 0 || x === L - 1) && y < 7) continue;
+    const bumper = (x <= 1 || x >= L - 2) && y >= 8;
+    put(x, y, bumper ? METAL : paint, bumper ? -40 : (y === 5 ? 16 : y === 9 ? -18 : 0) + (x % 9 === 0 ? -6 : 0));
+  }
+  for (let y = 1; y < 5; y++) { // cabin: sloped screens, roof, pillars and windows
+    const x0 = Math.round(8 + (5 - y) * 1.0), x1 = Math.round(27 - (5 - y) * 1.5);
+    for (let x = x0; x <= x1; x++) {
+      const pillar = x <= x0 + 0 || x >= x1 || (x >= 17 && x <= 18), roof = y === 1;
+      if (roof || pillar) put(x, y, paint, roof ? 14 : -6);
+      else { put(x, y, GLASS, 8); if (y >= 3 && (x === 12 || x === 13 || x === 20 || x === 21)) deco(x, y, 0, D_RED); }
+    }
+  }
+  for (const w of wheels) for (let y = 8; y < 15; y++) for (let x = w - 4; x <= w + 4; x++) {
+    const d = Math.hypot(x - w, y - 11.5); if (d < 3.3) put(x, y, METAL, d < 1.2 ? 30 : -62); // tyres + hubs
+  }
+  deco(L - 1, 6, 0, D_LAMP); deco(0, 6, 0, D_RED); // headlight, tail light
+  return { cells, decos };
+}
+function spawnCar(gx, dir) {
+  const { cells, decos } = carCells(dir, CAR_PAINTS[(Math.random() * 4) | 0]);
+  const g = surf[WX(gx + 18)];
+  for (const c of cells) { c[0] += gx; c[1] += g - 15; } for (const d of decos) { d[0] += gx; d[1] += g - 15; }
+  const b = makeBodyCells(cells, 0, 0, 0, 0, decos);
+  assignSections(b, 3);
+  b.cd = 0; b.car = { drive: true, vx: dir * rand(3.2, 5.5), off: (15 * CELL) - b.oy, M0: b.M, dmg: 0, burn: 0 };
+  return b;
+}
+const flatHere = gx => Math.abs(surf[WX(gx + 20)] - surf[WX(gx)]) < 4 && Math.abs(surf[WX(gx + 40)] - surf[WX(gx + 20)]) < 4;
+function carSpot(far) {
+  for (let t = 0; t < 80; t++) {
+    const gx = Math.floor(rand(0, GW));
+    if (!cityCol(WX(gx)) || !cityCol(WX(gx + 40)) || !flatHere(gx) || water[(surf[WX(gx + 18)] - 1) * GW + WX(gx + 18)]) continue;
+    if (spawnCols.some(c => Math.abs(WX(c) - gx) < 60)) continue;
+    if (far && fighters.some(fi => Math.abs(nearX(gx * CELL, fi.x) - fi.x) < 1100)) continue; // don't pop in on screen
+    return gx;
+  }
+  return -1;
+}
+function spawnTraffic() { for (let k = 0; k < 7; k++) { const gx = carSpot(false); if (gx >= 0) spawnCar(gx, Math.random() < 0.5 ? 1 : -1); } }
+function updateTraffic() {
+  if (frame % 90 !== 0) return;
+  if (bodies.filter(b => b.car && b.car.drive).length < 6) { const gx = carSpot(true); if (gx >= 0) spawnCar(gx, Math.random() < 0.5 ? 1 : -1); }
+}
+// flip a body left-to-right (a car turning round)
+function mirrorBody(b) {
+  const w = b.w, flip = a => { if (!a) return; for (let y = 0; y < b.h; y++) { const r = y * w; for (let x = 0; x < w >> 1; x++) { const t = a[r + x]; a[r + x] = a[r + w - 1 - x]; a[r + w - 1 - x] = t; } } };
+  flip(b.data); flip(b.sh); flip(b.bk); flip(b.pr); flip(b.dsh); flip(b.sec);
+  b.ox = w * CELL - b.ox; rebuildBody(b);
+}
+// is a car hidden behind a building right now? (anything built, or any interior, where it's driving)
+function carHidden(b) {
+  for (const k of [-0.35, 0, 0.35]) { const x = b.x + k * b.w * CELL, y = b.y - 4, i = ((y / CELL) | 0) * GW + WX(Math.floor(x / CELL)); if (grid[i] || back[i]) return true; }
+  return false;
+}
+function stopCar(b) {
+  if (!b.car || !b.car.drive) return;
+  if (carHidden(b)) { b.M = 0; return; } // knocked out of traffic while hidden behind a building: it's just gone
+  b.car.drive = false; b.vx = b.car.vx * 0.9; b.av = rand(-0.01, 0.01);
+}
+function igniteCar(b, fuse) { if (!b.car || b.car.boomed) return; b.car.burn = b.car.burn > 0 ? Math.min(b.car.burn, fuse) : fuse; stopCar(b); }
+function carBoom(b) {
+  const C = b.car; if (!C || C.boomed) return;
+  C.boomed = true; C.burn = 0;
+  const px = b.x, py = b.y;
+  carve(px, py + 8, 58, 2.6, { debris: 0.6, out: 8, frag: 0.5, settle: 0.6, scorch: true, push: [0, -6] });
+  for (let i = 0; i < 70; i++) { const a = rand(0, 6.28), v = rand(3, 15); addAura(px, py, Math.cos(a) * v, Math.sin(a) * v - 3, rand(24, 46), Math.random() < 0.5 ? '255,170,50' : '255,80,20', rand(8, 18)); }
+  addFlash(px, py, 300, 14, '255,170,70'); addRing(px, py, 10, 220, 22, '255,220,160', 6); smokeBurst(px, py, 10, 50, 0, -4, 46);
+  shakeAt(14, px, py); camKick = Math.max(camKick, 0.06); envSfx(px, py, () => { Sfx.boom(0.9); Sfx.metal(0.8); });
+  for (const fi of fighters) { const qx = nearX(px, fi.x), d = Math.hypot(fi.x - qx, fi.y - 30 - py); if (d < 170 && !fi.ko) envLaunch(fi, Math.sign(fi.x - qx || 1) * 14 * (1.2 - d / 170), -12, 12); }
+  for (const o of bodies) { // the blast throws everything nearby, and sets other cars burning: chain reactions
+    if (o === b || o.M <= 0 || o.held) continue;
+    const d = Math.hypot(o.x - px, o.y - py); if (d > 220) continue;
+    const k = (1 - d / 220) * 12 / Math.sqrt(Math.max(1, o.M / 300));
+    o.vx += (o.x - px) / (d || 1) * k; o.vy += (o.y - py) / (d || 1) * k - 3; o.av += rand(-0.05, 0.05); o.rest = 0;
+    if (o.car) { igniteCar(o, Math.floor(rand(12, 40))); if (o.vehicle) crumpleBody(o, px, py, o.x - px, o.y - py, 18 * (1 - d / 220) + 4); }
+  }
+  // the wreck itself: blown up into the air, crumpled and charred
+  crumpleBody(b, px, py + 14, 0, -1, 24);
+  for (let i = 0; i < b.sh.length; i++) if (b.data[i]) b.sh[i] = clamp(b.sh[i] - 45, -120, 120);
+  rebuildBody(b);
+  b.vy -= 9; b.vx *= 0.4; b.av += rand(-0.12, 0.12); b.rest = 0;
+  addText('BOOM', px, py - 60, '255,200,120');
+}
+// ============================================================ grab & throw
+// F with nobody to chase grabs the nearest loose thing (car, rubble, wreckage, a person); next to a wall
+// or standing on the ground with nothing loose, it rips a chunk right out. F again (or click) throws it.
+const HOLD_MAX = 4500;
+function tryGrab(f) {
+  const hx = f.x + f.facing * 16, hy = f.y - 34;
+  let best = null, bd = 1e9;
+  for (const b of bodies) {
+    if (b.M <= 0 || b.M > HOLD_MAX || b.train || b.fly || b.isBoat || b.held || b.crashing || (b.car && b.car.drive && carHidden(b))) continue;
+    if (Math.abs(b.x - hx) > b.rad + 50 || Math.abs(b.y - hy) > b.rad + 60) continue;
+    const cs = Math.cos(b.a), sn = Math.sin(b.a); let touch = false;
+    for (const [ox, oy] of [[0, 0], [f.facing * 22, 0], [f.facing * 44, 0], [0, 28], [f.facing * 22, 28], [0, -24], [f.facing * 30, -16], [-f.facing * 10, 10]]) { const li = bodyLocal(b, hx + ox, hy + oy, cs, sn); if (li >= 0 && b.data[li]) { touch = true; break; } }
+    if (!touch) continue;
+    const d = Math.hypot(b.x - hx, b.y - hy); if (d < bd) { bd = d; best = b; }
+  }
+  if (best) return startHold(f, 'body', best);
+  for (const c of civs) { const P = c.alive ? [c.x, c.y - c.h / 2] : [c.pts[2].x, c.pts[2].y]; if (Math.abs(P[0] - hx) < 46 && Math.abs(P[1] - hy) < 50) { if (c.alive) killCiv(c, 0, -2, 0); return startHold(f, 'civ', c); } }
+  // nothing loose: tear a chunk out of the wall in front, or the ground underfoot
+  for (const [tx, ty] of [[f.x + f.facing * 30, f.y - 30], [f.x + f.facing * 26, f.y - 8], [f.x, f.y + 22]]) {
+    if (!solidPt(tx, ty)) continue;
+    const gx = Math.floor(tx / CELL), gy = Math.floor(ty / CELL), R = 7, cells = [];
+    for (let y = gy - R; y <= gy + R; y++) for (let x = gx - R; x <= gx + R; x++) {
+      if (y < 0 || y >= GH || Math.hypot(x - gx, y - gy) > R * (0.75 + Math.random() * 0.35)) continue;
+      const i = y * GW + WX(x), m = grid[i]; if (!m || m === BEDROCK) continue;
+      cells.push([x, y, m, shade[i]]); grid[i] = 0; dmg[i] = 0; paint(i); wakeAround(i);
+    }
+    if (cells.length < 12) continue;
+    terrainDirty = true; structDirty = true;
+    const b = makeBodyCells(cells, 0, 0, 0, 0, null); b.cd = 0;
+    crackBurst(tx, ty, 30, 1.6);
+    for (let k = 0; k < 16; k++) addDust(tx + rand(-24, 24), ty + rand(-24, 24), rand(-3, 3), -rand(0, 3), rand(10, 20), rand(40, 80), '170,155,140');
+    shakeAt(6, tx, ty); Sfx.rock(0.9); Sfx.crumble(0.5);
+    return startHold(f, 'body', b);
+  }
+}
+function startHold(f, kind, obj) {
+  f.held = { kind, obj };
+  if (kind === 'body') { obj.held = f; if (obj.car) stopCar(obj); }
+  else obj.held = f;
+  addRing(f.x, f.y - 60, 6, 50, 10, '255,255,255', 3); Sfx.thud(0.35);
+}
+function heldMass(f) { return !f.held ? 0 : f.held.kind === 'body' ? f.held.obj.M : 60; }
+function dropHeld(f) { const H = f.held; if (!H) return; H.obj.held = null; f.held = null; }
+function updateHeld(f) {
+  const H = f.held; if (!H) return;
+  if (f.ko || f.state === 'hitstun' || f.state === 'launched' || f.state === 'down' || f.state === 'pursue') { dropHeld(f); return; }
+  const o = H.obj;
+  if (H.kind === 'body') {
+    if (o.M <= 0 || !bodies.includes(o)) { f.held = null; return; }
+    const tx = f.x, ty = f.y - 70 - Math.min(o.rad, 90) * 0.7;
+    o.x += (tx - o.x) * 0.45; o.y += (ty - o.y) * 0.45; o.vx = f.vx; o.vy = f.vy; o.av = 0; o.a *= 0.85; o.rest = 0; o.cd = 6;
+    const M = o.M; if (M > 600 && f.onGround) f.vx *= 1 - Math.min(0.12, M / 40000); // heavy things slow you down
+  } else {
+    const tx = f.x, ty = f.y - 76; const P = o.pts[2];
+    const dx = tx - P.x, dy = ty - P.y; for (const p of o.pts) { p.x += dx * 0.5; p.y += dy * 0.5; p.px = p.x - f.vx; p.py = p.y - f.vy; }
+    o.sleep = 0;
+  }
+}
+function throwHeld(f) {
+  const H = f.held; if (!H) return;
+  // aim from where the thing actually is (over your head) to the cursor, or at the opponent
+  const ox = H.kind === 'body' ? H.obj.x : H.obj.pts[2].x, oy = H.kind === 'body' ? H.obj.y : H.obj.pts[2].y;
+  const o2 = other(f), tx = f.inp.aimX != null ? f.inp.aimX : o2.x, ty = f.inp.aimY != null ? f.inp.aimY : o2.y - 30;
+  let dx = tx - ox, dy = ty - oy; const dist = Math.hypot(dx, dy) || 1;
+  dy -= Math.min(160, dist * 0.12); // lead it a little so gravity carries it onto the target
+  const l = Math.hypot(dx, dy) || 1; let ux = dx / l, uy = dy / l;
+  if (Math.abs(ux) > 0.05) f.facing = ux > 0 ? 1 : -1;
+  const M = heldMass(f), sp = clamp(52 / Math.sqrt(Math.max(1, M / 80)), 10, 40);
+  if (H.kind === 'body') {
+    const b = H.obj; b.held = null;
+    b.vx = ux * sp + f.vx * 0.5; b.vy = uy * sp + f.vy * 0.3 - 2; b.av = rand(0.04, 0.14) * (Math.sign(ux) || 1);
+    b.thrownBy = f.idx; b.hit = [false, false]; b.rest = 0; b.cd = 0;
+  } else {
+    const c = H.obj; c.held = null; c.thrownBy = f.idx; c.sleep = 0;
+    for (const p of c.pts) { p.px = p.x - ux * sp - rand(-1, 1); p.py = p.y - uy * sp - rand(-1, 1); }
+  }
+  f.held = null;
+  f.vx -= ux * Math.min(6, M / 500); if (!f.onGround) f.vy -= uy * Math.min(4, M / 800);
+  addRing(f.x + ux * 30, f.y - 70, 6, 60 + Math.min(80, M / 30), 12, '255,255,255', 3); addShake(3 + Math.min(8, M / 600));
+  Sfx.whoosh(1); if (M > 1000) Sfx.boom(0.3);
+  startAttack(f, 'blastRec');
 }
 function spawnBoat() {
   if (!lakeInfo) return;
@@ -2068,7 +2383,7 @@ function buoyancy(b) {
     tot++;
     const qx = (li % b.w) * CELL + 2 - b.ox, qy = ((li / b.w) | 0) * CELL + 2 - b.oy;
     const px = b.x + qx * cos - qy * sin, py = b.y + qx * sin + qy * cos, gx = (px / CELL) | 0, gy = (py / CELL) | 0;
-    if (gx >= 0 && gx < GW && gy >= 0 && gy < GH && water[gy * GW + gx]) { sub++; sx += px; }
+    if (gy >= 0 && gy < GH && water[gy * GW + WX(gx)]) { sub++; sx += px; }
   }
   b.inWater = sub > 0;
   if (!sub) return;
@@ -2077,7 +2392,7 @@ function buoyancy(b) {
   b.av -= (sx / sub - b.x) * lift * 0.0006; // the lift acts where it's submerged: tips it back upright
   b.rest = 0;
 }
-// ---- things flying through the sky: a jetliner up high, little prop planes, a slow blimp. Smash into them.
+// ---- things flying through the sky: a jetliner up high and little prop planes. Smash into them.
 const sky = { t: [600, 200, 300], n: [0, 0, 0] };
 function aircraftCells(kind, dir) {
   const cells = [], decos = [], put = (x, y, m, sh) => cells.push([dir > 0 ? x : -x, y, m, sh | 0]);
@@ -2178,12 +2493,13 @@ function spawnAircraft(kind) {
   const above = kind === 0 ? rand(5800, 7200) : kind === 1 ? rand(3800, 4600) : rand(4600, 5600); // height above the street
   const { cells, decos } = aircraftCells(kind, dir);
   let mn = 1e9, mx = -1e9; for (const c of cells) { if (c[0] < mn) mn = c[0]; if (c[0] > mx) mx = c[0]; }
-  const gx = dir > 0 ? -mx - 40 : GW + 40 - mn, gy = Math.round((GROUND_ROW * CELL - above) / CELL);
+  const cg = Math.round(cam.x / CELL), gx = dir > 0 ? cg - Math.round(GW * 0.42) - mx : cg + Math.round(GW * 0.42) - mn, gy = Math.round((GROUND_ROW * CELL - above) / CELL);
   for (const c of cells) { c[0] += gx; c[1] += gy; }
   for (const d of decos) { d[0] += gx; d[1] += gy; }
   const b = makeBodyCells(cells, 0, 0, 0, 0, decos);
   const sp = kind === 0 ? 9 : kind === 1 ? 6 : 1.4;
   b.fly = { vx: dir * sp, y: b.y, M0: b.M, kind }; b.plane = kind; b.vx = dir * sp; b.cd = 0;
+  assignSections(b, kind === 0 ? 6 : 3);
 }
 function boostFx(f) {
   const on = f.inp.boost && !f.ko && f.state !== 'launched' && f.state !== 'down' && f.state !== 'hitstun';
@@ -2204,7 +2520,7 @@ function boostFx(f) {
 function updateSkyTraffic() {
   if (game.mode !== 'play') return;
   const live = [0, 0, 0]; for (const b of bodies) if (b.plane != null) live[b.plane]++;
-  const max = [1, 2, 1], gap = [[900, 1800], [500, 1100], [1500, 2600]];
+  const max = [1, 2, 0], gap = [[900, 1800], [500, 1100], [1500, 2600]]; // no blimp (kind 2): it never felt right
   for (let k = 0; k < 3; k++) if (live[k] < max[k] && --sky.t[k] <= 0) { sky.t[k] = Math.floor(rand(gap[k][0], gap[k][1])); if (bodies.length < MAX_BODIES - 4) spawnAircraft(k); }
 }
 // a hard enough hit breaks an aircraft into several burning pieces that each fall on their own
@@ -2212,7 +2528,8 @@ function breakAircraft(b, px, py, imp, why) {
   if (b.M <= 0) return;
   if (b.fly) crashAircraft(b, why);
   const n0 = bodies.length;
-  splitBody(b, px, py, imp);
+  b.wreck = true;
+  splitVehicle(b, px, py, imp);
   for (let k = n0; k < bodies.length; k++) { const q = bodies[k]; if (q.M > 120) { q.crashing = true; q.wreck = true; q.av += rand(-0.02, 0.02); } }
   for (let i = 0; i < 40; i++) addAura(px + rand(-30, 30), py + rand(-20, 20), rand(-5, 5), rand(-5, 3), rand(24, 44), Math.random() < 0.5 ? '255,170,50' : '255,80,20', rand(8, 18));
   envSfx(px, py, () => Sfx.boom(0.8));
@@ -2227,7 +2544,7 @@ function crashAircraftAt(b, why) {
 }
 function updateBodies() {
   if (bodies.length > MAX_BODIES * 1.5 && frame % 10 === 0) { // too many rigid chunks: the smallest crumble into plain debris
-    const small = bodies.filter(b => !b.fly && !b.isBoat && !b.crashing && b.M < 400).sort((a, b) => a.M - b.M);
+    const small = bodies.filter(b => !b.fly && !b.isBoat && !b.crashing && !b.car && !b.held && b.M < 400).sort((a, b) => a.M - b.M);
     for (let k = 0; k < Math.min(small.length, bodies.length - MAX_BODIES * 1.3); k++) { const b = small[k]; crumbleBody(b, b.x, b.y, b.rad + 8, b.vx, b.vy); b.M = 0; }
   }
   for (let k = bodies.length - 1; k >= 0; k--) {
@@ -2235,30 +2552,49 @@ function updateBodies() {
     if (b.M <= 0) { bodies.splice(k, 1); continue; }
     b.age++; if (b.cd > 0) b.cd--;
     buoyancy(b);
+    if (b.held) { if (!b.held.held || b.held.held.obj !== b) b.held = null; else continue; }
+    if (b.thrownBy != null && b.age % 10 === 0 && Math.hypot(b.vx, b.vy) < 2) b.thrownBy = null;
+    if (b.car) { // traffic: on fire it burns down and blows; driving it follows the road
+      const C = b.car;
+      if (C.burn > 0) {
+        if (frame % 2 === 0) { addAura(b.x + rand(-30, 30), b.y - rand(0, 20), rand(-1, 1), -rand(1, 4), rand(18, 32), Math.random() < 0.5 ? '255,170,50' : '255,80,20', rand(6, 12)); addDust(b.x + rand(-20, 20), b.y - 20, rand(-0.5, 0.5), -rand(1, 2.5), rand(14, 26), rand(80, 140), '40,36,36'); }
+        if (--C.burn <= 0) carBoom(b);
+      } else if (C.boomed && frame % 6 === 0) addDust(b.x + rand(-20, 20), b.y - 16, rand(-0.4, 0.4), -rand(0.6, 1.6), rand(12, 22), rand(80, 160), '45,42,42');
+    }
+    if (b.car && b.car.drive) {
+      const C = b.car, d = Math.sign(C.vx), gx = WX(Math.floor(b.x / CELL)), ah = WX(Math.floor((b.x + d * (b.w * CELL / 2 + 24)) / CELL));
+      const roadAt = x => { for (let y = surf[x] - 1; y <= surf[x] + 5; y++) if (grid[y * GW + x]) return true; return false; };
+      if (C.turnT > 0) C.turnT--;
+      const blocked = !cityCol(ah) || Math.abs(surf[ah] - surf[gx]) > 6 || water[(surf[ah] - 1) * GW + ah];
+      if (blocked && !(C.turnT > 0)) { mirrorBody(b); C.vx = -C.vx; C.turnT = 120; }
+      const wait = blocked && C.turnT > 0; // blocked both ways: sit tight instead of shuffling back and forth
+      if (!roadAt(WX(gx - 9)) && !roadAt(WX(gx + 9))) { stopCar(b); if (b.M <= 0) { bodies.splice(k, 1); continue; } } // the road's been blown away: down it goes
+      if (b.car.drive) { b.vx = wait ? 0 : C.vx; b.vy = (surf[gx] * CELL - C.off - b.y) * 0.3; b.av = 0; }
+      if (b.car.drive) { const sl = Math.atan2((surf[WX(gx + 8)] - surf[WX(gx - 8)]) * CELL, 16 * CELL); b.a += (sl - b.a) * 0.2; }
+    } else
     if (b.train) { // on the rails: constant speed, plowing rubble off the track ahead
       const T = b.train;
       b.vx = T.vx; b.vy = (T.y - b.y) * 0.3; b.av = 0; b.a *= 0.8;
       const nose = b.x + Math.sign(T.vx) * (T.half + 2);
-      if (frame % 2 === 0 && nose > 0 && nose < WORLD_W) carveRect(Math.min(nose, nose + T.vx * 3), (subway.rail - 33) * CELL, Math.max(nose, nose + T.vx * 3), subway.rail * CELL - 1, 3.2, 0.6, T.vx * 1.6, -2);
+      if (frame % 2 === 0) carveRect(Math.min(nose, nose + T.vx * 3), (subway.rail - 33) * CELL, Math.max(nose, nose + T.vx * 3), subway.rail * CELL - 1, 3.2, 0.6, T.vx * 1.6, -2);
       if (!T.honked) for (const f of fighters) if (Math.sign(f.x - nose) === Math.sign(T.vx) && Math.abs(f.x - nose) < 900 && Math.abs(f.y - subway.rail * CELL) < 160) { T.honked = true; envSfx(nose, b.y, () => Sfx.horn(1)); }
-      if (nose > 8 && nose < WORLD_W - 8 && frame % 2 === 1) { // something the plow couldn't clear (a steel wreck on the line)
+      if (frame % 2 === 1) { // something the plow couldn't clear (a steel wreck on the line)
         const ax = nose + Math.sign(T.vx) * 3;
         for (const yy of [6, 14, 22]) if (solidPt(ax, (subway.rail - yy) * CELL)) { derailTrain(b, 'TRAIN WRECK!'); break; }
       }
       if (b.train && b.M < T.M0 * 0.8) derailTrain(b, 'DERAILED!');
-      else if ((T.vx > 0 && b.x - T.half > WORLD_W + 40) || (T.vx < 0 && b.x + T.half < -40)) { bodies.splice(k, 1); continue; } // on to the next station
     } else
     if (b.fly) { // cruising: holds its altitude and speed until something wrecks it
       b.vx = b.fly.vx; b.vy = (b.fly.y + Math.sin(b.age * 0.015) * 8 - b.y) * 0.05; b.av = 0; b.a *= 0.9;
       if (b.M < b.fly.M0 * 0.88) crashAircraft(b, b.plane === 0 ? 'MAYDAY!' : null);
-      if (b.fly && ((b.fly.vx > 0 && b.x - b.rad > WORLD_W + 40) || (b.fly.vx < 0 && b.x + b.rad < -40))) { bodies.splice(k, 1); continue; } // flew off
+      if (b.fly && (b.fly.dist = (b.fly.dist || 0) + Math.abs(b.fly.vx)) > WORLD_W * 0.85) { bodies.splice(k, 1); continue; } // flown on past us
     } else {
     b.vy = Math.min(b.vy + G * 0.85, b.crashing ? 40 : 26); b.vx *= 0.998; b.av = clamp(b.av * 0.996, -0.15, 0.15);
     }
     if (b.crashing && b.M > 40 && b.age % 18 === 0 && Math.random() < 0.7 && b.edge.length) {
       const li = b.edge[(Math.random() * b.edge.length) | 0], cs = Math.cos(b.a), sn = Math.sin(b.a);
       const qx = (li % b.w) * CELL + 2 - b.ox, qy = ((li / b.w) | 0) * CELL + 2 - b.oy;
-      crumbleBody(b, b.x + qx * cs - qy * sn, b.y + qx * sn + qy * cs, rand(8, 18), b.vx * 0.6 + rand(-3, 3), b.vy * 0.5 - rand(1, 4));
+      crumbleBody(b, b.x + qx * cs - qy * sn, b.y + qx * sn + qy * cs, b.vehicle ? rand(4, 8) : rand(8, 18), b.vx * 0.6 + rand(-3, 3), b.vy * 0.5 - rand(1, 4));
     }
     if (b.crashing && b.M > 900 && !b.fly && Math.random() < 0.01) { breakAircraft(b, b.x + rand(-b.rad, b.rad) * 0.4, b.y, 8); if (b.M <= 0) { bodies.splice(k, 1); continue; } }
     if (b.crashing && frame % 2 === 0) { // trailing fire and black smoke all the way down
@@ -2268,11 +2604,11 @@ function updateBodies() {
     const sp = Math.hypot(b.vx, b.vy) + Math.abs(b.av) * b.rad;
     const n = clamp(Math.ceil(sp / 3), 1, 12);
     let contact = false;
-    const offWorld = (b.plane != null || b.train) && (b.x - b.rad - 60 < 0 || b.x + b.rad + 60 > WORLD_W); // entering/leaving the map: no walls out there
+    const offWorld = false;
     for (let s = 0; s < n; s++) {
       const ox = b.x, oy = b.y, oa = b.a;
       b.x += b.vx / n; b.y += b.vy / n; b.a += b.av / n;
-      const c = offWorld || b.train ? null : bodyContacts(b);
+      const c = offWorld || b.train || (b.car && b.car.drive) || b.held ? null : bodyContacts(b);
       if (c && b.fly) crashAircraft(b, 'CRASH!'); // flew into a tower
       if (c && b.train) derailTrain(b, 'TRAIN WRECK!'); // hit something it couldn't plow through
       if (c && b.crashing) { // the moment it hits the ground: a fireball
@@ -2292,7 +2628,7 @@ function updateBodies() {
     if (contact && Math.hypot(b.vx, b.vy) < 0.7 && Math.abs(b.av) < 0.006) b.rest++;
     else if (!contact) b.rest = 0;
     if (b.y > WORLD_H + 300) { bodies.splice(k, 1); continue; }
-    if (!b.isBoat && !b.inWater && !b.fly && !b.train && !b.crashing && (b.rest > (b.frag ? 5 : 10) || b.age > (b.frag ? 400 : 900) && b.plane == null)) { settleBody(b); bodies.splice(k, 1); }
+    if (!b.isBoat && !b.inWater && !b.fly && !b.train && !(b.car && (b.car.drive || b.car.burn > 0)) && !b.held && !b.crashing && (b.rest > (b.frag ? 5 : 10) || b.age > (b.frag ? 400 : 900) && b.plane == null)) { settleBody(b); bodies.splice(k, 1); }
   }
 }
 
@@ -2312,6 +2648,7 @@ MB[WOOD] = { frag: 1.2, core: 0.1, dust: 0.2, size: [1, 1.3], group: 'plank' };
 MB[BEDROCK] = { frag: 0, core: 1, dust: 0, size: [1, 1] };
 MB[CRYSTAL] = { frag: 0, core: 1, dust: 0.3, size: [0.6, 1.2] };
 MB[BONE] = { frag: 1.2, core: 0.2, dust: 0.8, size: [1, 1.6], seed: 10 };
+for (const m of [12, 13, 14, 15]) MB[m] = { frag: 1.0, core: 0, dust: 0, size: [1, 1.4], seed: 20 };
 let SETTLE = 0.5;
 let PUSH = null; // [ux, uy, speed] of whatever is smashing through, during a carve
 // Debris velocity for a cell at unit offset (nx, ny) from the impact. With a push (a body or fist driving
@@ -2337,7 +2674,7 @@ const best = (rec, v, who) => { if (v > rec.v) { rec.v = v; rec.who = who; } };
 function carve(cx, cy, r, power, o = {}) {
   r *= 0.55 + 0.45 * SET.destruction; power *= SET.destruction; // settings
   if (power >= 1 && civs.length) civBlast(cx, cy, r, power, o.vx || 0, o.vy || 0);
-  const gx0 = Math.max(0, Math.floor((cx - r * 1.25) / CELL)), gx1 = Math.min(GW - 1, Math.floor((cx + r * 1.25) / CELL));
+  const gx0 = Math.floor((cx - r * 1.25) / CELL), gx1 = Math.floor((cx + r * 1.25) / CELL);
   const gy0 = Math.max(0, Math.floor((cy - r * 1.25) / CELL)), gy1 = Math.min(GH - 1, Math.floor((cy + r * 1.25) / CELL));
   const dvx = o.vx || 0, dvy = o.vy || 0, deb = o.debris == null ? 0.25 : o.debris, out = o.out == null ? 4 : o.out;
   const scorch = o.scorch !== false, fragP = o.frag == null ? 0.45 : o.frag;
@@ -2347,7 +2684,7 @@ function carve(cx, cy, r, power, o = {}) {
   let hard = 0, n = 0, glass = 0, metal = 0, wood = 0, rock = 0, deco = 0, stressed = 0, dented = 0, crystal = 0;
   const pieces = {}, bends = [];
   for (let y = gy0; y <= gy1; y++) for (let x = gx0; x <= gx1; x++) {
-    const i = y * GW + x, m = grid[i];
+    const i = y * GW + WX(x), m = grid[i];
     if (!m && !prop[i] && !back[i] && !water[i]) continue;
     const px = x * CELL + 2 - cx, py = y * CELL + 2 - cy;
     const dist = Math.sqrt(px * px + py * py), d = dist / r;
@@ -2544,11 +2881,11 @@ function crackWalk(x, y, ang, len, depth, fissure) {
 }
 // Shockwave: blows out windows in a radius
 function shatterGlass(cx, cy, R) {
-  const gx0 = Math.max(0, Math.floor((cx - R) / CELL)), gx1 = Math.min(GW - 1, Math.floor((cx + R) / CELL));
+  const gx0 = Math.floor((cx - R) / CELL), gx1 = Math.floor((cx + R) / CELL);
   const gy0 = Math.max(0, Math.floor((cy - R) / CELL)), gy1 = Math.min(GH - 1, Math.floor((cy + R) / CELL));
   let n = 0;
   for (let y = gy0; y <= gy1; y++) for (let x = gx0; x <= gx1; x++) {
-    const i = y * GW + x;
+    const i = y * GW + WX(x);
     if (grid[i] !== GLASS) continue;
     const px = x * CELL + 2 - cx, py = y * CELL + 2 - cy, d = Math.hypot(px, py);
     if (d > R * (0.6 + Math.random() * 0.5)) continue;
@@ -2560,11 +2897,11 @@ function shatterGlass(cx, cy, R) {
 }
 // Smash furniture (and optionally back walls) a fast body passes through
 function smashDeco(x0, y0, x1, y1, vx, vy, backToo) {
-  const gx0 = Math.max(0, Math.floor(x0 / CELL)), gx1 = Math.min(GW - 1, Math.floor(x1 / CELL));
+  const gx0 = Math.floor(x0 / CELL), gx1 = Math.floor(x1 / CELL);
   const gy0 = Math.max(0, Math.floor(y0 / CELL)), gy1 = Math.min(GH - 1, Math.floor(y1 / CELL));
   let n = 0;
   for (let y = gy0; y <= gy1; y++) for (let x = gx0; x <= gx1; x++) {
-    const i = y * GW + x;
+    const i = y * GW + WX(x);
     if (prop[i]) {
       if (Math.random() < 0.6) spawnDecoDebris(x * CELL + 2, y * CELL + 2, prop[i], vx * rand(0.4, 1.1) + rand(-2, 2), vy * rand(0.3, 0.8) - rand(1, 4));
       prop[i] = 0; paintDeco(i); n++;
@@ -2577,11 +2914,11 @@ function smashDeco(x0, y0, x1, y1, vx, vy, backToo) {
   if (n) { decoDirty = true; if (n > 6) { Sfx.tick(); addShake(1.5); } }
 }
 function carveRect(x0, y0, x1, y1, power, deb, vx, vy) {
-  const gx0 = Math.max(0, Math.floor(x0 / CELL)), gx1 = Math.min(GW - 1, Math.floor((x1 - 0.01) / CELL));
+  const gx0 = Math.floor(x0 / CELL), gx1 = Math.floor((x1 - 0.01) / CELL);
   const gy0 = Math.max(0, Math.floor(y0 / CELL)), gy1 = Math.min(GH - 1, Math.floor((y1 - 0.01) / CELL));
   let hard = 0, n = 0;
   for (let y = gy0; y <= gy1; y++) for (let x = gx0; x <= gx1; x++) {
-    const i = y * GW + x, m = grid[i];
+    const i = y * GW + WX(x), m = grid[i];
     if (!m || m === BEDROCK || MATS[m].hp > power) continue;
     hard += MATS[m].hp; n++;
     if (Math.random() < Math.min(0.85, deb * 2.4)) spawnDebris(x * CELL + 2, y * CELL + 2, m, shade[i], vx * rand(0.3, 0.9) + rand(-2.5, 2.5), vy * rand(0.3, 0.9) - rand(0, 3));
@@ -2635,8 +2972,8 @@ function smokeBurst(x, y, n, spread, vx, vy, size) {
 }
 
 function settle(p) {
-  const gx = (p.x / CELL) | 0, gy = (p.y / CELL) | 0;
-  if (gx < 0 || gy < 0 || gx >= GW || gy >= GH || grid[gy * GW + gx]) return;
+  const gx = WX(Math.floor(p.x / CELL)), gy = (p.y / CELL) | 0;
+  if (gy < 0 || gy >= GH || grid[gy * GW + gx]) return;
   for (const f of fighters) if (p.x > f.x - f.w / 2 - 4 && p.x < f.x + f.w / 2 + 4 && p.y > f.y - f.h - 4 && p.y < f.y + 4) return;
   setCell(gx, gy, p.m, clamp(p.sh - 10, -120, 120));
   dmg[gy * GW + gx] = 90; // loose rubble is weak
@@ -2667,7 +3004,7 @@ function updateParticles() {
         if (p.rest === 10 && !p.ns && Math.random() < p.st) { settle(p); dead = true; }
         else if (p.rest > 150 || (p.rest > 10 && p.life < 60)) { p.s *= 0.94; p.vx = p.vy = 0; if (p.s < 1) dead = true; }
         if (p.rest === 0 && --p.life <= 0) { p.rest = 151; } // out of time: crumble where it lies
-        if (p.y > WORLD_H || p.x < 0 || p.x > WORLD_W) dead = true;
+        if (p.y > WORLD_H) dead = true;
         break;
       }
       case 1:
@@ -2687,7 +3024,7 @@ function updateParticles() {
           let cx = (p.x / CELL) | 0, cy = (p.y / CELL) | 0;
           for (let k = 0; k < 6 && cy > 0 && !addWater(cx, cy); k++) cy--;
         } else { p.x = nx2; p.y = ny2; }
-        if (p.y > WORLD_H || p.x < 0 || p.x > WORLD_W) dead = true;
+        if (p.y > WORLD_H) dead = true;
         break;
       }
       case 5: p.x += p.vx; p.y += p.vy; p.vx *= 0.95; if (--p.life <= 0) dead = true; break;
@@ -3066,6 +3403,7 @@ canvas.addEventListener('mousemove', e => {
 canvas.addEventListener('mousedown', e => {
   mouse.active = true; mouse.sx = e.clientX; mouse.sy = e.clientY;
   Sfx.init();
+  if (replay) { rpEnd(); e.preventDefault(); return; }
   if (e.button === 0 && clickButtons(e.clientX, e.clientY)) { e.preventDefault(); return; } // menu buttons
   if (settingsOpen) { // settings screen eats all clicks
     const s = e.button === 0 ? sliderAt(e.clientX, e.clientY) : null;
@@ -3478,10 +3816,12 @@ function updateFighter(f, o) {
     else if (f.buf.spec2 > 0 && f.scd[1] <= 0) { f.buf.spec2 = 0; useSpecial(f, 1); }
   }
   // buried deep underground? W erupts you back up to the surface (automatically after a moment)
-  const gxs = clamp((f.x / CELL) | 0, 0, GW - 1);
+  const gxs = WX(Math.floor(f.x / CELL));
   if (!f.ko && f.y > (surf[gxs] + 45) * CELL && (f.state === 'free' || f.state === 'hitstun')) f.deepT = (f.deepT || 0) + 1; else f.deepT = 0;
   if (f.deepT === 1 || Math.hypot(f.x - (f.deepX || 0), f.y - (f.deepY || 0)) > 90) { f.deepX = f.x; f.deepY = f.y; f.stuckT = 0; } else if (f.deepT > 0) f.stuckT = (f.stuckT || 0) + 1;
   if (f.deepT > 20 && f.state === 'free' && (f.buf.pursue > 0 || f.stuckT > 240)) { f.buf.pursue = 0; f.deepT = 0; f.stuckT = 0; erupt(f); }
+  if (f.held && f.state === 'free' && (f.buf.pursue > 0 || f.abuf > 0)) { f.buf.pursue = 0; f.abuf = 0; throwHeld(f); }
+  else if (!f.held && f.state === 'free' && f.buf.pursue > 0) { f.buf.pursue = 0; tryGrab(f); }
   f.buried = !f.ko && (f.state === 'free' || f.state === 'hitstun' || f.state === 'down' || (f.state === 'launched' && Math.hypot(f.vx, f.vy) < 8)) && isBuried(f);
   if (f.buried && f.buf.jump > 0 && f.t > 3) { f.buf.jump = 0; burstOut(f); }
   if (bodySolid(f)) clearBody(f);
@@ -3556,6 +3896,7 @@ function updateFighter(f, o) {
   }
   if (f.dodgeCD > 0) f.dodgeCD--;
   if (f.crushArmor > 0) f.crushArmor--;
+  if (f.plunge > 0 && (++f.plungeT > 90 || (f.onGround && f.plungeT > 25) || f.vy < -6)) f.plunge = 0; // a fresh fall gets a fresh budget
   f.airT = f.onGround ? 0 : (f.airT || 0) + 1;
   if (f.onGround) { f.airJumps = 0; f.jumps = 99; f.dashes = f.ch.dash; f.coyote = 6; f.wrBudget = WALLRUN; f.kickSide = 0; f.clingHang = 80; }
   if (f.clingCd > 0) f.clingCd--;
@@ -4023,8 +4364,8 @@ function pursueState(f, o) {
   // smash through anything in the way
   const nx = f.x + f.vx, ny = f.y + f.vy;
   if (rectSolid(nx - f.w / 2, ny - f.h, nx + f.w / 2, Math.min(ny, f.y))) {
-    const res = carve(f.x + f.vx * 0.8, f.y - 30 + f.vy * 0.8, 26, 3.5, { push: [f.vx, f.vy], debris: 0.4, out: 3, frag: 0.5 });
-    carveRect(nx - f.w / 2, ny - f.h, nx + f.w / 2, Math.min(ny, f.y), 3.5, 0.3, f.vx * 0.8, f.vy * 0.8);
+    const res = carve(f.x + f.vx * 0.8, f.y - 30 + f.vy * 0.8, 30, 5, { push: [f.vx, f.vy], debris: 0.4, out: 3, frag: 0.5 });
+    carveRect(Math.min(nx, f.x) - f.w / 2 - 2, Math.min(ny, f.y) - f.h - 2, Math.max(nx, f.x) + f.w / 2 + 2, Math.min(ny, f.y), 5, 0.3, f.vx * 0.8, f.vy * 0.8);
     if (res.n > 8) { addShake(4); smokeBurst(f.x, f.y - 30, 3, 14, f.vx, f.vy, 18); f.smokeT = 20; }
   }
   smashDeco(f.x - 20, f.y - f.h, f.x + 20, f.y, f.vx, f.vy, true);
@@ -4103,10 +4444,11 @@ function rushState(f, o) {
   // smash through whatever is ahead (walls, floors, furniture)
   const pw = 2.4 + 1.6 * R.c;
   if (rectSolid(fx - 16, fy - 18, fx + 16, fy + 18) || rectSolid(f.x + f.vx - f.w / 2, f.y + f.vy - f.h, f.x + f.vx + f.w / 2, f.y + Math.min(0, f.vy))) {
-    const res = carve(fx + R.ux * 8, fy + R.uy * 8, 18 + 16 * R.c, pw, { push: [f.vx, f.vy], debris: 0.4, out: 3, frag: 0.5 });
+    const cy0 = fy + R.uy * 8, rr = R.uy > 0.5 ? 18 + 16 * R.c : Math.min(18 + 16 * R.c, Math.max(16, f.y - 3 - cy0)); // don't plough the floor you're skimming
+    const res = carve(fx + R.ux * 8, cy0, rr, pw, { push: [f.vx, f.vy], debris: 0.4, out: 3, frag: 0.5 });
     carveRect(f.x + f.vx - f.w / 2, f.y + f.vy - f.h, f.x + f.vx + f.w / 2, f.y + Math.min(0, f.vy), pw, 0.3, f.vx * 0.8, f.vy * 0.8);
     if (res.n > 8) {
-      addShake(3 + Math.min(8, res.n * 0.03)); if (!R.erupt) R.sp *= 0.93; // an eruption powers all the way through
+      addShake(3 + Math.min(8, res.n * 0.03)); if (!R.erupt) R.sp *= 1 - Math.min(0.07, res.n * 0.0006) * (1 - 0.6 * R.c); // an eruption powers all the way through; a full charge barely slows
       smokeBurst(fx, fy, 3, 14, f.vx, f.vy, 18); f.smokeT = 20;
       if (res.n > 40) { hitstop = Math.max(hitstop, 2); shatterGlass(fx, fy, 90); }
     }
@@ -4261,7 +4603,7 @@ function beamState(f, o) {
   const target = Math.min(B.maxLen, B.len + 35);
   while (pos < target) {
     const px = ox + B.ux * pos, py = oy + B.uy * pos;
-    if (px < 0 || px > WORLD_W || py > WORLD_H || py < -600) break;
+    if (py > WORLD_H || py < -600) break;
     if (solidPt(px, py)) {
       const res = carve(px + B.ux * B.r * 0.5, py + B.uy * B.r * 0.5, B.r * 0.8, (1.6 + 1.4 * B.c) * B.S.pow, { push: [B.ux * 14, B.uy * 14], debris: 0.25, out: 4, frag: 0.4, scorch: f.elem !== 'water', steam: f.elem === 'fire' });
       if (solidPt(px, py)) break; // something it can't break (bedrock): the beam stops here
@@ -4341,7 +4683,7 @@ function updateRuptures() {
     const R = ruptures[i];
     if (++R.t % 4 !== 0) continue;
     R.n++; R.x += R.dir * 34;
-    if (R.n > R.max || R.x < 20 || R.x > WORLD_W - 20) { ruptures.splice(i, 1); continue; }
+    if (R.n > R.max) { ruptures.splice(i, 1); continue; }
     // find the ground surface under this point
     let gy = -1;
     for (let y = R.owner.y - 160; y < R.owner.y + 260; y += CELL) if (solidPt(R.x, y)) { gy = y; break; }
@@ -4349,7 +4691,7 @@ function updateRuptures() {
     const gx = Math.floor(R.x / CELL), top = Math.floor(gy / CELL), h = Math.round(10 + 14 * R.c + rand(-3, 4)), hw = 4;
     for (let y = 0; y < h; y++) {
       const w = Math.max(0, Math.round(hw * (y + 1) / h));
-      for (let x = -w; x <= w; x++) { const cx = gx + x, cy = top - h + y; if (cx > 2 && cx < GW - 3 && cy > 0 && !grid[cy * GW + cx]) setCell(cx, cy, STONE, (rand(-12, 12) | 0) - 6); }
+      for (let x = -w; x <= w; x++) { const cx = gx + x, cy = top - h + y; if (cy > 0 && !grid[cy * GW + WX(cx)]) setCell(cx, cy, STONE, (rand(-12, 12) | 0) - 6); }
     }
     structDirty = true;
     for (let k = 0; k < 10; k++) spawnDebris(R.x + rand(-16, 16), gy - rand(0, 10), STONE, rand(-10, 10) | 0, rand(-4, 4), -rand(3, 9));
@@ -4507,9 +4849,9 @@ function dashState(f, o) {
     const nx = f.x + f.vx, ny = f.y + f.vy;
     const steel = rectCount(nx - f.w / 2, ny - f.h, nx + f.w / 2, ny, METAL);
     if (steel > 0 && steel <= 24) { // a thin steel column or strut: rip right through it
-      const gx0 = Math.max(0, Math.floor((nx - f.w / 2) / CELL)), gx1 = Math.min(GW - 1, Math.floor((nx + f.w / 2) / CELL));
+      const gx0 = Math.floor((nx - f.w / 2) / CELL), gx1 = Math.floor((nx + f.w / 2) / CELL);
       const gy0 = Math.max(0, Math.floor((ny - f.h) / CELL)), gy1 = Math.min(GH - 1, Math.floor(ny / CELL));
-      for (let y = gy0; y <= gy1; y++) for (let x = gx0; x <= gx1; x++) { const i = y * GW + x; if (grid[i] !== METAL) continue;
+      for (let y = gy0; y <= gy1; y++) for (let x = gx0; x <= gx1; x++) { const i = y * GW + WX(x); if (grid[i] !== METAL) continue;
         spawnDebris(x * CELL + 2, y * CELL + 2, METAL, shade[i], f.vx * rand(0.3, 0.7) + rand(-2, 2), f.vy * rand(0.3, 0.7) - rand(0, 2), false, CELL * 1.4);
         grid[i] = 0; dmg[i] = 0; paint(i); }
       for (let k = 0; k < 10; k++) addSpark(nx, ny - 30, f.vx * 0.3 + rand(-6, 6), f.vy * 0.3 + rand(-6, 6), rand(8, 18), '255,200,110');
@@ -4522,9 +4864,10 @@ function dashState(f, o) {
       f.vx = -ux * 5; f.vy = -uy * 5 - 2; toFree(f); return;
     }
     if (rectSolid(Math.min(nx, f.x) - f.w / 2, Math.min(ny, f.y) - f.h, Math.max(nx, f.x) + f.w / 2, Math.max(ny, f.y))) {
-      const res = carve(f.x + ux * 26, f.y - 30 + uy * 30, 26 + 12 * pw, P, { push: [f.vx, f.vy], debris: 0.45, out: 3 + 3 * pw, frag: 0.5 });
-      carveRect(Math.min(nx, f.x) - f.w / 2 - 2, Math.min(ny, f.y) - f.h - 2, Math.max(nx, f.x) + f.w / 2 + 2, Math.max(ny, f.y) + 2, P, 0.4, f.vx * 0.8, f.vy * 0.8);
-      if (res.n > 30) { f.vx *= 0.97; f.vy *= 0.97; }
+      const diving = uy > 0.5, cy0 = f.y - 30 + uy * 30, rr = diving ? 26 + 12 * pw : Math.min(26 + 12 * pw, Math.max(18, f.y - 3 - cy0));
+      const res = carve(f.x + ux * 26, cy0, rr, P, { push: [f.vx, f.vy], debris: 0.45, out: 3 + 3 * pw, frag: 0.5 });
+      carveRect(Math.min(nx, f.x) - f.w / 2 - 2, Math.min(ny, f.y) - f.h - 2, Math.max(nx, f.x) + f.w / 2 + 2, Math.max(ny, f.y) + (diving ? 2 : -1), P, 0.4, f.vx * 0.8, f.vy * 0.8);
+      if (res.n > 30) { const k = 1 - 0.03 * (1 - 0.7 * pw); f.vx *= k; f.vy *= k; } // a full charge barely slows down
       if (res.n > 8) { addShake(4); smokeBurst(f.x + ux * 26, f.y - 30, 3, 14, f.vx, f.vy, 18); f.smokeT = 20; }
     }
     smashDeco(f.x - 20, f.y - f.h, f.x + 20, f.y, f.vx, f.vy, true);
@@ -4665,10 +5008,15 @@ function stompFx(f, o, v) {
   Sfx.boom(Math.min(1, 0.6 + 0.4 * s));
 }
 function heroLanding(f, v) {
+  // crashing down through a building floor by floor: each floor soaks up some of the plunge, so the
+  // chain always runs out (speed regained between floors doesn't count, only what's left of the plunge)
+  if (f.plunge > 0) v = Math.min(v, f.plunge);
   const s = clamp((v - 14) / 20, 0, 4); // keeps growing with speed: a 90-speed meteor is ~4x a normal hard landing
   const r = 14 + 46 * Math.min(1, s) + 30 * Math.max(0, s - 1);
   // landing on a roof/floor: a light landing just scuffs and cracks it; only a really hard one (or a meteor, holding S) caves it in
-  const k = builtBelow(f) && !f.inp.down ? clamp((v - 30) / 10, 0, 1) : 1;
+  const built = builtBelow(f);
+  const k = built ? (f.inp.down ? (v > 18 ? 1 : 0) : clamp((v - 30) / 10, 0, 1)) : 1;
+  if (built && k > 0) { f.plunge = v * 0.7 - 3; f.plungeT = 0; } else f.plunge = 0;
   if (k > 0) carve(f.x, f.y + 4, r * (0.5 + 0.5 * k), (1.4 + 2.2 * Math.min(s, 2.5)) * k, { push: [0, -(4 + 10 * s)], debris: 0.5, out: 3 + 6 * s, frag: 0.5, settle: 0.85, cracks: false });
   else for (let i = 0; i < 8; i++) addDust(f.x + rand(-20, 20), f.y - 2, rand(-3, 3), -rand(0.5, 2), rand(6, 12), rand(30, 50), '170,160,150');
   const nf = k < 1 ? 1 + Math.round(2 * k) : 1 + Math.round(Math.min(s, 2.5) * 4);
@@ -4979,12 +5327,12 @@ function tryStep(f, max) {
 }
 // Wade through loose rubble: if everything in the way is settled debris, kick it aside.
 function shoveLoose(f, vx, vy) {
-  const gx0 = Math.max(0, Math.floor((f.x - f.w / 2) / CELL)), gx1 = Math.min(GW - 1, Math.floor((f.x + f.w / 2 - 0.01) / CELL));
+  const gx0 = Math.floor((f.x - f.w / 2) / CELL), gx1 = Math.floor((f.x + f.w / 2 - 0.01) / CELL);
   const gy0 = Math.max(0, Math.floor((f.y - f.h) / CELL)), gy1 = Math.min(GH - 1, Math.floor((f.y - 0.01) / CELL));
-  for (let y = gy0; y <= gy1; y++) for (let x = gx0; x <= gx1; x++) { const i = y * GW + x; if (grid[i] && !loose[i]) return false; }
+  for (let y = gy0; y <= gy1; y++) for (let x = gx0; x <= gx1; x++) { const i = y * GW + WX(x); if (grid[i] && !loose[i]) return false; }
   let n = 0;
   for (let y = gy0; y <= gy1; y++) for (let x = gx0; x <= gx1; x++) {
-    const i = y * GW + x;
+    const i = y * GW + WX(x);
     if (!grid[i]) continue;
     if (Math.random() < 0.6) spawnDebris(x * CELL + 2, y * CELL + 2, grid[i], shade[i], vx * rand(0.8, 1.8) + rand(-1, 1), vy * 0.5 - rand(1, 3.5), Math.random() < 0.6);
     grid[i] = 0; loose[i] = 0; dmg[i] = 0; paint(i); n++;
@@ -5156,7 +5504,7 @@ function chargeFx(f) {
     const x = f.x + rand(-80, 80) * c;
     let m = DIRT;
     const gx = (x / CELL) | 0, gy = ((f.y + 2) / CELL) | 0;
-    if (gx >= 0 && gx < GW && gy >= 0 && gy < GH && grid[gy * GW + gx]) m = grid[gy * GW + gx];
+    if (gy >= 0 && gy < GH && grid[gy * GW + WX(gx)]) m = grid[gy * GW + WX(gx)];
     if (m !== BEDROCK) spawnDebris(x, f.y - 3, m, 0, rand(-0.4, 0.4), -rand(2, 6) * c, true);
   }
   if (c >= 1) {
@@ -5192,7 +5540,8 @@ function paintWater(i) {
   else { wData[o] = 38; wData[o + 1] = 110; wData[o + 2] = 205; wData[o + 3] = 165; }
 }
 function addWater(gx, gy) {
-  if (gx < 3 || gx >= GW - 3 || gy < 0 || gy >= GH) return false;
+  gx = WX(gx);
+  if (gy < 0 || gy >= GH) return false;
   const i = gy * GW + gx;
   if (grid[i] || water[i] || waterCount >= MAX_WATER) return false;
   water[i] = 1; wstill[i] = 0; waterCount++; wdir[i] = Math.random() < 0.5 ? 1 : -1; waterList.push(i);
@@ -5244,11 +5593,11 @@ function updateWater() {
 function spawnDrop(x, y, vx, vy) { if (parts.length < MAXP + 1400) parts.push({ k: 9, x, y, vx, vy, life: 260 }); }
 // turn water cells in a radius into flying droplets
 function splashWater(cx, cy, r, vx, vy, maxN) {
-  const gx0 = Math.max(3, ((cx - r) / CELL) | 0), gx1 = Math.min(GW - 4, ((cx + r) / CELL) | 0);
+  const gx0 = Math.floor((cx - r) / CELL), gx1 = Math.floor((cx + r) / CELL);
   const gy0 = Math.max(0, ((cy - r) / CELL) | 0), gy1 = Math.min(GH - 1, ((cy + r) / CELL) | 0);
   let n = 0;
   for (let y = gy0; y <= gy1 && n < maxN; y++) for (let x = gx0; x <= gx1 && n < maxN; x++) {
-    const i = y * GW + x;
+    const i = y * GW + WX(x);
     if (!water[i]) continue;
     const px = x * CELL + 2 - cx, py = y * CELL + 2 - cy, d = Math.hypot(px, py);
     if (d > r) continue;
@@ -5263,7 +5612,7 @@ function wetness(f) {
   let n = 0, t = 0;
   for (let y = f.y - f.h + 4; y < f.y; y += 8) for (let x = f.x - 8; x <= f.x + 8; x += 8) {
     t++; const gx = (x / CELL) | 0, gy = (y / CELL) | 0;
-    if (gx >= 0 && gx < GW && gy >= 0 && gy < GH && water[gy * GW + gx]) n++;
+    if (gy >= 0 && gy < GH && water[gy * GW + WX(gx)]) n++;
   }
   return n / t;
 }
@@ -5334,7 +5683,7 @@ function updateHazards() {
     } else if (H.type === 'flame') {
       for (const pt of H.pts) {
         if (pt.dead) continue;
-        const gi = Math.floor((pt[1] - 6) / CELL) * GW + Math.floor(pt[0] / CELL);
+        const gi = Math.floor((pt[1] - 6) / CELL) * GW + WX(Math.floor(pt[0] / CELL));
         if (water[gi] || water[gi + GW]) { // water douses it: steam
           splashWater(pt[0], pt[1] - 6, 14, 0, -2, 20);
           for (let k = 0; k < 4; k++) addDust(pt[0] + rand(-8, 8), pt[1] - rand(4, 20), rand(-1, 1), -rand(1, 2), rand(10, 18), 50, '235,240,245');
@@ -5386,7 +5735,6 @@ function updateHazards() {
       H.x += H.dir * 13;
       const g = groundBelow(H.x, H.y - 160, 320);
       if (g !== null) H.y = g;
-      if (H.x < 20 || H.x > WORLD_W - 20) H.t = H.dur;
       const hgt = 220 * Math.min(1, H.t / 10) * Math.min(1, (H.dur - H.t) / 15 + 0.3);
       for (let k = 0; k < 26; k++) spawnDrop(H.x - H.dir * rand(0, 50), H.y - rand(4, hgt), H.dir * rand(9, 15), -rand(0, 6));
       for (let k = 0; k < 3; k++) addDust(H.x + rand(-20, 20), H.y - hgt + rand(-10, 10), H.dir * rand(4, 8), -rand(0, 2), rand(12, 22), 40, '235,245,255'); // foam on the crest
@@ -5404,7 +5752,6 @@ function updateHazards() {
       if (H.t % 15 === 0) Sfx.rumble(0.4);
     } else if (H.type === 'tornado') { // a roaring funnel that tears up the ground and carries everything with it
       H.x += H.dir * 3.2;
-      if (H.x < 40 || H.x > WORLD_W - 40) H.dir = -H.dir;
       const g = groundBelow(H.x, H.y - 220, 520);
       if (g !== null) H.y = g;
       const top = H.y - H.h, wAt = y => H.r * (0.45 + 0.9 * (H.y - y) / H.h); // narrow at the ground, wide at the top
@@ -5467,7 +5814,7 @@ function castLauncher(f, o, style) {
   else if (style === 'fire') { addFlash(f.x, f.y - 30, 100, 8, '255,140,40'); Sfx.fire(); }
   else { dashKickoff(f, 0, 1, 0.4); Sfx.rumble(0.6); Sfx.rock(0.6); }
 }
-function specialTargetX(f) { return f.inp.aimX != null ? clamp(f.inp.aimX, 20, WORLD_W - 20) : other(f).x; }
+function specialTargetX(f) { return f.inp.aimX != null ? f.inp.aimX : other(f).x; }
 function phoenixBoom(f, x, y) {
   explode({ x, y, vx: f.vx, vy: f.vy, c: 0.35, elem: 'fire', kind: 'ball', owner: f, col: f.skin.aura, r: 20 });
   const pts = [];
@@ -5575,9 +5922,9 @@ function windGust(f, ux, uy, c) {
   for (const b of bodies) { const kk = inCone(b.x, b.y); if (kk >= 0 && b.M < 3000) { const imp = push * (0.4 + kk) / Math.sqrt(Math.max(1, b.M / 80)); b.vx += ux * imp; b.vy += uy * imp - 1.5; b.av += rand(-0.03, 0.03); b.rest = 0; } }
   // fling water and loose rubble right off the ground
   let n = 0;
-  const gx0 = Math.max(3, ((ox - range) / CELL) | 0), gx1 = Math.min(GW - 4, ((ox + range) / CELL) | 0), gy0 = Math.max(0, ((oy - range) / CELL) | 0), gy1 = Math.min(GH - 1, ((oy + range) / CELL) | 0);
+  const gx0 = Math.floor((ox - range) / CELL), gx1 = Math.floor((ox + range) / CELL), gy0 = Math.max(0, ((oy - range) / CELL) | 0), gy1 = Math.min(GH - 1, ((oy + range) / CELL) | 0);
   for (let y = gy0; y <= gy1; y += 1) for (let x = gx0; x <= gx1; x += 1) {
-    const i = y * GW + x;
+    const i = y * GW + WX(x);
     if (!water[i] && !(grid[i] && loose[i])) continue;
     const kk = inCone(x * CELL + 2, y * CELL + 2);
     if (kk < 0 || n > 500) continue;
@@ -5719,7 +6066,7 @@ function updateProjectiles() {
         if (solidPt(p.x, p.y) || p.drill > (300 + 1500 * p.c) * (p.nova ? 2.5 : 1)) boom = true;
       } else boom = true;
     }
-    if (p.y > WORLD_H + 50 || p.x < -100 || p.x > WORLD_W + 100) { projs.splice(i, 1); continue; }
+    if (p.y > WORLD_H + 50) { projs.splice(i, 1); continue; }
     if (boom) { if (p.kind === 'blade' || p.kind === 'shock') projs.splice(i, 1); else { explode(p); projs.splice(i, 1); } }
   }
   // blasts that meet in mid-air detonate together
@@ -5778,7 +6125,8 @@ function explode(p) {
     if (b.M <= 0 || Math.hypot(b.x - p.x, b.y - p.y) > R + b.rad) continue;
     if ((b.isBoat || b.boatPiece) && c > 0.3 && b.M > 120) breakBoat(b, p.x, p.y, 6 + 10 * c);
     if (b.M <= 0) continue;
-    crumbleBody(b, p.x, p.y, R * 0.7, p.vx * 0.2, -3);
+    if (b.vehicle) { crumpleBody(b, p.x, p.y, b.x - p.x, b.y - p.y, 10 + 22 * c); crumbleBody(b, p.x, p.y, R * 0.3, p.vx * 0.2, -3); if (b.car && c > 0.35) igniteCar(b, Math.floor(rand(20, 50))); }
+    else crumbleBody(b, p.x, p.y, R * 0.7, p.vx * 0.2, -3);
     const d = Math.hypot(b.x - p.x, b.y - p.y) || 1, k = (6 + 10 * c) / Math.sqrt(Math.max(1, b.M / 150));
     b.vx += (b.x - p.x) / d * k; b.vy += (b.y - p.y) / d * k - 1; b.av += rand(-0.03, 0.03); b.rest = 0;
     if (b.train && c > 0.3) derailTrain(b, 'DERAILED!');
@@ -5808,7 +6156,7 @@ function explode(p) {
   if (p.tsunami) { // the orb bursts: a wall of real water floods out from the impact
     const gx = (p.x / CELL) | 0, gy = (p.y / CELL) | 0, rr = 22;
     for (let y = gy - rr; y <= gy + rr; y++) for (let x = gx - rr; x <= gx + rr; x++)
-      if ((x - gx) ** 2 + (y - gy) ** 2 < rr * rr && x > 3 && x < GW - 4 && y > 2 && y < GH - 6) addWater(x, y);
+      if ((x - gx) ** 2 + (y - gy) ** 2 < rr * rr && y > 2 && y < GH - 6) addWater(x, y);
     for (let i = 0; i < 260; i++) { const a = rand(0, 6.28), sp2 = rand(4, 18); spawnDrop(p.x + Math.cos(a) * 10, p.y + Math.sin(a) * 10, Math.cos(a) * sp2, Math.sin(a) * sp2 - 4); }
     for (const q of parts) if (q.k === 0 || q.k === 1 || q.k === 6) { const ex = q.x - p.x, ey = q.y - p.y, e = Math.hypot(ex, ey); if (e < R * 2.2 && e > 1) { q.vx += ex / e * 9; q.vy += ey / e * 6 - 3; q.rest = 0; } }
     for (const b of bodies) { const ex = b.x - p.x, ey = b.y - p.y, e = Math.hypot(ex, ey); if (e < R * 2 && e > 1) { const k = 8 / Math.sqrt(Math.max(1, b.M / 100)); b.vx += ex / e * k; b.vy += ey / e * k - 2; b.rest = 0; } }
@@ -5868,8 +6216,8 @@ class AI {
     let solid = 0, steel = 0;
     for (let k = 1; k < n; k++) {
       const x = x0 + (x1 - x0) * k / n, y = y0 + (y1 - y0) * k / n;
-      if (x < 0 || x >= WORLD_W || y < 0 || y >= WORLD_H) continue;
-      const m = grid[((y / CELL) | 0) * GW + ((x / CELL) | 0)];
+      if (y < 0 || y >= WORLD_H) continue;
+      const m = grid[((y / CELL) | 0) * GW + WX(Math.floor(x / CELL))];
       if (m) { solid++; if (m === METAL) steel++; }
     }
     return [solid, steel];
@@ -6042,8 +6390,18 @@ const cam = { x: WORLD_W / 2, y: WORLD_H * 0.6, z: 1 };
 
 function stopHums() { for (const f of fighters) if (f.hum) { Sfx.humStop(f.hum); f.hum = null; } }
 function nextRound() { if (!game.awaitNext) return; game.awaitNext = false; game.round++; newRound(); }
+// pick a fresh pair of spots ~180 cells apart: dry, and standing on the first solid thing from the sky down
+function pickSpawns() {
+  for (let tries = 0; tries < 200; tries++) {
+    const c = Math.floor(rand(0, GW)), a = c - 92, b = c + 92;
+    const ok = [a, b].every(x => { const top = topSolid(x); return top > 60 && top >= surf[WX(x)] - 3 && !water[(top - 1) * GW + WX(x)] && !water[top * GW + WX(x)] && grid[top * GW + WX(x)] !== GLASS; }); // open ground, not a rooftop
+    if (ok) { spawnCols = [a, b]; return; }
+  }
+}
+function topSolid(x) { const gx = WX(x); for (let y = 30; y < GH; y++) if (grid[y * GW + gx] || water[y * GW + gx]) return y; return GH - 1; }
+const spawnAt = x => [x * CELL + 2, topSolid(x) * CELL];
 function newRound() {
-  game.awaitNext = false;
+  game.awaitNext = false; game.replayed = false; rpReset();
   roundStats = blankStats();
   wreck.x0 = wreck.y0 = 1e9; wreck.x1 = wreck.y1 = -1e9; wreck.n = 0;
   stopHums();
@@ -6051,15 +6409,17 @@ function newRound() {
   const picks = game.mode === 'play' && game.picks ? game.picks : [(Math.random() * CHARS.length) | 0, (Math.random() * CHARS.length) | 0];
   ruptures.length = 0;
   genLevel();
+  pickSpawns(); // somewhere new each round
   bodies.length = 0; parts.length = 0; projs.length = 0; texts.length = 0; camFocus = null; hazards.length = 0;
   sky.t = [Math.floor(rand(120, 600)), Math.floor(rand(60, 300)), Math.floor(rand(200, 900))];
   fighters = [
-    new Fighter(0, spawnCols[0] * CELL + 2, surf[spawnCols[0]] * CELL, CHARS[picks[0]]),
-    new Fighter(1, spawnCols[1] * CELL + 2, surf[spawnCols[1]] * CELL, CHARS[picks[1]])
+    new Fighter(0, spawnAt(spawnCols[0])[0], spawnAt(spawnCols[0])[1], CHARS[picks[0]]),
+    new Fighter(1, spawnAt(spawnCols[1])[0], spawnAt(spawnCols[1])[1], CHARS[picks[1]])
   ];
   for (const f of fighters) if (bodySolid(f)) clearBody(f);
   ais = [new AI(0), new AI(1)];
   spawnBoat();
+  spawnTraffic();
   spawnCivs();
   game.roundState = game.mode !== 'play' ? 'fight' : 'intro';
   game.t = 0; game.koT = 0; game.victoryShown = false; game.victoryT = 0;
@@ -6101,6 +6461,7 @@ function updateRound() {
 }
 function onKey(code) {
   Sfx.init();
+  if (replay) { rpEnd(); return; }
   if (settingsOpen) { if (code === 'Escape') closeSettings(); return; }
   if (game.mode === 'title') {
     if (helpOpen) { if (code === 'Escape' || code === 'KeyH') helpOpen = false; return; }
@@ -6136,15 +6497,18 @@ function tick() {
   frame++;
   for (const f of fighters) { if (f.hitGlow > 0) f.hitGlow--; if (f.hurtGlow > 0) f.hurtGlow--; }
   if (game.mode === 'play' && game.roundState !== 'intro') for (const f of fighters) {
-    best(roundStats.alt, surf[clamp((f.x / CELL) | 0, 0, GW - 1)] * CELL - f.y, f.idx);
+    best(roundStats.alt, surf[WX(Math.floor(f.x / CELL))] * CELL - f.y, f.idx);
     best(roundStats.speed, Math.hypot(f.vx, f.vy), f.idx);
   }
+  wrapWorld();
   for (const f of fighters) { f.prev = f.inp; f.inp = getInput(f.idx); }
   if (slowmo > 0 && fighters.some(f => f.state === 'launched' && f.vy > 12 && f.vy > Math.abs(f.vx) * 0.5)) slowmo = 0;
   latch.clear();
   updateLakeLife();
+  for (const f of fighters) updateHeld(f);
   updateCivs();
   updateUnderground();
+  updateTraffic();
   for (const f of fighters) boostFx(f);
   for (const f of fighters) updateFighter(f, other(f));
   beamClash();
@@ -6187,7 +6551,7 @@ function updateCamera() {
     cam.z += (z - cam.z) * 0.035;
     cam.x += ((x0 + x1) / 2 - cam.x) * 0.04; cam.y += ((y0 + y1) / 2 - cam.y) * 0.04;
     const hw = VW / 2 / cam.z, hh = VH / 2 / cam.z;
-    cam.x = hw * 2 > WORLD_W ? WORLD_W / 2 : clamp(cam.x, hw, WORLD_W - hw); cam.y = Math.min(cam.y, WORLD_H - hh);
+    cam.y = Math.min(cam.y, WORLD_H - hh);
     return;
   }
   if (SET.camFollow >= 0.5 && game.mode === 'play' && fighters[0]) {
@@ -6198,7 +6562,7 @@ function updateCamera() {
     const lag = Math.hypot(tx - cam.x, ty - cam.y), k = clamp(0.14 + lag / 1500, 0.14, 0.5);
     cam.x += (tx - cam.x) * k; cam.y += (ty - cam.y) * k;
     const hw = VW / 2 / cam.z, hh = VH / 2 / cam.z;
-    cam.x = hw * 2 > WORLD_W ? WORLD_W / 2 : clamp(cam.x, hw, WORLD_W - hw); cam.y = Math.min(cam.y, WORLD_H - hh);
+    cam.y = Math.min(cam.y, WORLD_H - hh);
     return;
   }
   if (camFocus) { // follow a thrown body until it lands, hold on the impact briefly, then hand back
@@ -6212,7 +6576,7 @@ function updateCamera() {
       cam.z += (z - cam.z) * 0.15;
       cam.x += ((v.x + o.x) / 2 - cam.x) * 0.3; cam.y += ((v.y + o.y) / 2 - 40 - cam.y) * 0.3;
       const hw = VW / 2 / cam.z, hh = VH / 2 / cam.z;
-      cam.x = clamp(cam.x, hw, Math.max(hw, WORLD_W - hw)); cam.y = Math.min(cam.y, WORLD_H - hh);
+      cam.y = Math.min(cam.y, WORLD_H - hh);
       return;
     }
   }
@@ -6226,7 +6590,7 @@ function updateCamera() {
   const lag = Math.hypot(mx - cam.x, my - cam.y), k = clamp(0.12 + lag / 1500, 0.12, 0.5);
   cam.x += (mx - cam.x) * k; cam.y += (my - cam.y) * k;
   const hw = VW / 2 / cam.z, hh = VH / 2 / cam.z;
-  cam.x = hw * 2 > WORLD_W ? WORLD_W / 2 : clamp(cam.x, hw, WORLD_W - hw);
+
   cam.y = Math.min(cam.y, WORLD_H - hh);
 }
 
@@ -6396,6 +6760,7 @@ function updatePose(f) {
     target = Object.assign({}, target, { lean: target.lean + clamp(ax * 0.12, -0.25, 0.25) });
   }
   f.prevVx = f.vx;
+  if (f.held && f.state === 'free') target = Object.assign({}, target, { a1: 2.85, a2: 3.05, b1: 2.95, b2: 3.1, lean: 0.02 });
   // Spring-driven pose (slightly underdamped): moves snap, overshoot a touch and settle, instead of easing linearly
   const K = clamp(spd * 0.95, 0.1, 0.62), D = 1.1 * Math.sqrt(K);
   for (const k of POSE_KEYS) {
@@ -6829,7 +7194,7 @@ function drawPlayerMarkers(z) {
       ctx.save(); ctx.strokeStyle = `rgba(${f.skin.aura},0.85)`; ctx.lineWidth = 2.5; ctx.beginPath(); ctx.arc(bx, by, R, 0, 6.2832); ctx.stroke();
       ctx.strokeStyle = 'rgba(0,0,0,0.6)'; ctx.lineWidth = 1; ctx.beginPath(); ctx.arc(bx, by, R + 2.5, 0, 6.2832); ctx.stroke(); ctx.restore();
     }
-    const gx = clamp((f.x / CELL) | 0, 0, GW - 1), alt = surf[gx] * CELL - f.y;
+    const gx = WX(Math.floor(f.x / CELL)), alt = surf[gx] * CELL - f.y;
     if (alt > 300) txt(Math.round(alt * PX_TO_M) + ' m', sx, sy + bob + (off ? 22 : -28), 12, '#fff');
   }
 }
@@ -7005,18 +7370,24 @@ function render() {
   const sk = shake * SET.shake, sx = (Math.random() - 0.5) * sk * 2, sy = (Math.random() - 0.5) * sk * 2;
   ctx.setTransform(z, 0, 0, z, VW / 2 - cam.x * z + sx, VH / 2 - cam.y * z + sy);
   ctx.imageSmoothingEnabled = false;
+  const viewL = cam.x - VW / 2 / z - 50, viewR = cam.x + VW / 2 / z + 50;
+  const tiles = [-1, 0, 1].map(k => k * WORLD_W).filter(o => o + WORLD_W > viewL && o < viewR);
   if (underPath) { // what you see when you dig: dark soil near the surface fading into deep rock
     const g0 = GROUND_ROW * CELL, ug = ctx.createLinearGradient(0, g0, 0, WORLD_H);
     ug.addColorStop(0, '#2e2016'); ug.addColorStop(0.12, '#24190f'); ug.addColorStop(0.3, '#1d1b20'); ug.addColorStop(1, '#121116');
-    ctx.fillStyle = ug; ctx.fill(underPath);
+    ctx.fillStyle = ug; for (const o of tiles) { ctx.translate(o, 0); ctx.fill(underPath); ctx.translate(-o, 0); }
   }
   if (decoDirty) { if (dDY1 >= dDY0) dctx.putImageData(dImg, 0, 0, 0, dDY0, GW, dDY1 - dDY0 + 1); else dctx.putImageData(dImg, 0, 0); decoDirty = false; dDY0 = 1e9; dDY1 = -1; }
-  ctx.drawImage(dCanvas, 0, 0, WORLD_W, WORLD_H);
+  for (const b of bodies) if (b.car && b.car.drive) { // traffic, behind the buildings
+    ctx.save(); ctx.translate(b.x, b.y); ctx.rotate(b.a); ctx.drawImage(b.cv, -b.ox, -b.oy, b.w * CELL, b.h * CELL); ctx.restore();
+  }
+  for (const o of tiles) ctx.drawImage(dCanvas, o, 0, WORLD_W, WORLD_H);
   if (terrainDirty) { if (tDY1 >= tDY0) tctx.putImageData(tImg, 0, 0, 0, tDY0, GW, tDY1 - tDY0 + 1); else tctx.putImageData(tImg, 0, 0); terrainDirty = false; tDY0 = 1e9; tDY1 = -1; }
-  ctx.drawImage(tCanvas, 0, 0, WORLD_W, WORLD_H);
+  for (const o of tiles) ctx.drawImage(tCanvas, o, 0, WORLD_W, WORLD_H);
   drawLakeLife(z);
   drawUnderglow(z);
   for (const b of bodies) {
+    if (b.car && b.car.drive) continue; // drawn behind the buildings already
     ctx.save(); ctx.translate(b.x, b.y); ctx.rotate(b.a);
     ctx.drawImage(b.cv, -b.ox, -b.oy, b.w * CELL, b.h * CELL);
     ctx.restore();
@@ -7040,7 +7411,7 @@ function render() {
   const order = fighters.slice().sort((a, b) => (a.state === 'attack' ? 1 : 0) - (b.state === 'attack' ? 1 : 0));
   for (const f of order) drawFighter(f);
   if (waterDirty) { if (wDY1 >= wDY0) wctx.putImageData(wImg, 0, 0, 0, wDY0, GW, wDY1 - wDY0 + 1); else wctx.putImageData(wImg, 0, 0); waterDirty = false; wDY0 = 1e9; wDY1 = -1; }
-  ctx.drawImage(wCanvas, 0, 0, WORLD_W, WORLD_H);
+  for (const o of tiles) ctx.drawImage(wCanvas, o, 0, WORLD_W, WORLD_H);
   drawSmoke();
   drawParticlesAdd();
   ctx.setTransform(1, 0, 0, 1, 0, 0);
@@ -7271,6 +7642,7 @@ function drawRoundText() {
     if (game.awaitNext) {
       const bw = 260, bx = VW - bw - 30, by = VH - 110;
       button('NEXT ROUND', bx, by, bw, 60, nextRound, '255,207,58');
+      if (canReplay()) button('WATCH REPLAY', bx, by - 74, bw, 56, () => rpStart());
       txt('ENTER / SPACE', bx + bw / 2, by + 80, 14, '#bbb', 'center', false);
     }
   } else if (game.roundState === 'over') {
@@ -7278,6 +7650,7 @@ function drawRoundText() {
     txt(`${W.skin.name} WINS!`, VW / 2, VH * 0.34, 96, `rgb(${W.skin.aura})`);
     button('REMATCH', VW / 2 - 230, VH * 0.48, 210, 64, () => startMatch(game.vsCPU), W.skin.aura);
     button('MAIN MENU', VW / 2 + 20, VH * 0.48, 210, 64, () => { game.mode = 'title'; newRound(); });
+    if (canReplay()) button('WATCH REPLAY', VW - 290, VH - 110, 260, 56, () => rpStart());
     txt('(or ENTER / ESC)', VW / 2, VH * 0.48 + 90, 16, '#bbb');
     drawWreckReport(VH * 0.48 + 110);
   }
@@ -7384,6 +7757,17 @@ function drawTitle() {
 // ===== what's new: shown on the title screen. Each push adds a NEW entry at the top (newest first);
 // the panel shows only the newest entry's first few lines, older ones fold away behind "Older updates".
 const UPDATES = [
+  { date: 'Nov 30, 2026', title: 'Around the world', changes: [
+    'GRAB & THROW: press F to pick up cars, rubble, wreckage or people (or rip a chunk out of a wall), F again to throw',
+    'Traffic! Cars drive the streets, crumple, catch fire and explode, and set each other off',
+    'K.O. replay: the finishing blow plays back in slow motion',
+    'Planes, trains and cars crumple and tear apart like metal',
+    'The map wraps around: run off one side and come back on the other',
+    'Trains loop the whole line, and planes fly on past',
+    'You start somewhere new every round',
+    'Charged Space dashes plough through things sideways as well as down, and F chases rip through anything',
+    'The blimp is gone',
+  ] },
   { date: 'Nov 30, 2026', title: 'The underground', changes: [
     'YOU are always blue and the CPU always red, and the camera keeps you in shot during slams',
     'Specials look the part: flame and lightning columns, a real tidal wave and tornado, super flashes',
@@ -7483,7 +7867,7 @@ const HELP = [
   ['Dash  (HOLD to charge a launch through buildings)', 'Space', 'Num0'],
   ['Dodge', 'C', 'Num3'],
   ['Boost (tap to toggle)', 'Shift', 'Num .'],
-  ['Chase down & SLAM someone you launched', 'F', 'Num+'],
+  ['Chase & SLAM a launched enemy  /  GRAB, then THROW anything', 'F', 'Num+'],
   ['Special moves (every fighter has 2)', 'Q / E', 'Num/ / Num*'],
   ['Meteor fall (in the air)', 'Hold S', 'Hold Down'],
   ['Cling to a wall  /  run up it', 'Into wall  /  + W', 'Into wall / + Up'],
@@ -7533,6 +7917,50 @@ function resize() {
 }
 window.addEventListener('resize', resize);
 
+const RP_N = 96;                           // ~1.6s of footage, every frame
+let rpRing = [], rpW = 0, rpH = 0, rpHead = 0, rpCount = 0, rpKo = -1, rpDisp = 0, replay = null;
+function rpReset() { rpCount = 0; rpKo = -1; replay = null; }
+function rpCapture() {
+  if (game.mode !== 'play' || paused || settingsOpen || replay) return;
+  if (!(game.roundState === 'fight' || (game.roundState === 'ko' && game.koT < 50))) return;
+  const w = Math.min(864, VW), h = Math.round(w * VH / VW);
+  if (w !== rpW || h !== rpH || !rpRing.length) { // (re)build the ring at this screen size
+    rpW = w; rpH = h; rpRing = []; rpCount = 0; rpKo = -1;
+    for (let i = 0; i < RP_N; i++) { const c = document.createElement('canvas'); c.width = w; c.height = h; rpRing.push(c); }
+  }
+  const c = rpRing[rpHead]; const g = c.getContext('2d'); g.drawImage(canvas, 0, 0, w, h);
+  if (game.roundState === 'ko' && rpKo < 0) rpKo = rpHead; // the frame the knockout landed
+  rpHead = (rpHead + 1) % RP_N; rpCount = Math.min(RP_N, rpCount + 1);
+}
+function rpStart() {
+  if (rpCount < 20 || rpKo < 0) return false;
+  // from about two seconds before the knockout through to the newest frame
+  const idx = [], oldest = (rpHead - rpCount + RP_N) % RP_N;
+  for (let k = 0; k < rpCount; k++) idx.push((oldest + k) % RP_N);
+  const koPos = idx.indexOf(rpKo), from = Math.max(0, koPos - 70), to = Math.min(idx.length, koPos + 26);
+  replay = { idx: idx.slice(from, to), ko: koPos - from, i: 0, hold: 0, t: 0 };
+  stopHums(); Sfx.whoosh(0.8);
+  return true;
+}
+function rpEnd() { replay = null; }
+const canReplay = () => rpCount >= 20 && rpKo >= 0 && game.mode === 'play';
+function drawReplay() {
+  const R = replay;
+  const slow = R.i >= R.ko - 20, holdN = slow ? 3 : 1; // slow motion through the finishing blow
+  if (++R.hold >= holdN) { R.hold = 0; R.i++; }
+  R.t++;
+  if (R.i >= R.idx.length) { rpEnd(); return; }
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(rpRing[R.idx[R.i]], 0, 0, VW, VH);
+  if (holdN > 1 && R.i + 1 < R.idx.length && R.hold > 0) { ctx.globalAlpha = R.hold / holdN; ctx.drawImage(rpRing[R.idx[R.i + 1]], 0, 0, VW, VH); ctx.globalAlpha = 1; } // blend toward the next frame: smooth slow-mo
+  // letterbox, tint and the REPLAY badge
+  const bar = 56;
+  if ((R.t >> 4) % 2 === 0) { ctx.fillStyle = '#e22'; ctx.beginPath(); ctx.arc(34, bar / 2, 8, 0, 6.2832); ctx.fill(); }
+  txt('REPLAY', 52, bar / 2, 24, '#fff', 'left');
+  if (slow) txt('K.O.', VW - 30, bar / 2, 24, '#ff3a3a', 'right');
+  txt('any key to skip', VW / 2, VH - bar / 2, 14, '#aaa', 'center', false);
+}
 let lastT = 0, acc = 0;
 const STEP = 1000 / 60;
 function loop(now) {
@@ -7543,11 +7971,14 @@ function loop(now) {
     slowmo = SET.slowmo > 0.01 ? slowmo - 1 / Math.max(0.5, SET.slowmo) : 0;
     scale = lerp(1, 1 - 0.75 * Math.min(1, SET.slowmo), Math.min(1, Math.max(0, slowmo) / 18));
   }
+  if (replay) { drawReplay(); requestAnimationFrame(loop); return; }
+  if (game.mode === 'play' && game.roundState === 'ko' && game.koT >= 50 && !game.replayed) { game.replayed = true; if (rpStart()) { requestAnimationFrame(loop); return; } }
   acc += dt * scale * SET.speed;
   let n = 0;
   while (acc >= STEP && n < 4) { acc -= STEP; tick(); n++; }
   if (n >= 4) acc = 0;
   render();
+  rpCapture();
   requestAnimationFrame(loop);
 }
 
